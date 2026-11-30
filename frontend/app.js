@@ -1,0 +1,1095 @@
+const host = location.port === '3000' ? 'http://127.0.0.1:8000' : '';
+const app = document.querySelector('#app');
+const pages = {
+  attendance: { label: 'Attendance', title: 'Daily attendance', description: 'Review the class register or start a camera scan.' },
+  students: { label: 'Students', description: 'Manage student profiles, photos, and class enrollment.' },
+  classes: { label: 'Classes', description: 'Create classes and manage their student rosters.' },
+  cameras: { label: 'Live Cameras', description: 'Set up a camera and view its live feed.' },
+};
+
+const storedToken = localStorage.getItem('signal_token') || '';
+let token = storedToken;
+let pageVersion = 0;
+let disposePage = () => {};
+
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+const fullName = student => `${student.first_name} ${student.last_name}`;
+const className = group => [group.name, group.section].filter(Boolean).join(' · ');
+const option = (id, label) => `<option value="${escape(id)}">${escape(label)}</option>`;
+const empty = message => `<p class="empty">${escape(message)}</p>`;
+const notice = '<p class="notice" data-notice role="status"></p>';
+
+function classOptions(groups, showRosterCount = false) {
+  const names = groups.map(className);
+  const repeated = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+  return groups.map(group => {
+    const name = className(group);
+    const parts = [name];
+    if (repeated.has(name)) parts.push(`Class #${group.id}`);
+    if (showRosterCount) {
+      const count = group.active_student_count;
+      parts.push(`${count} student${count === 1 ? '' : 's'}`);
+    }
+    return option(group.id, parts.join(' · '));
+  }).join('');
+}
+
+function defaultClass(groups) {
+  return groups.reduce((best, group) => group.active_student_count > best.active_student_count ? group : best).id;
+}
+
+function today() {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map(part => String(part).padStart(2, '0')).join('-');
+}
+
+async function api(path, { method = 'GET', body, signal } = {}) {
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const multipart = body instanceof FormData;
+  if (body && !multipart) headers['Content-Type'] = 'application/json';
+  const response = await fetch(host + '/api/v1' + path, {
+    method, headers, signal, body: multipart ? body : body ? JSON.stringify(body) : undefined,
+  });
+  if (response.ok) {
+    if (response.status === 204) return;
+    return response.headers.get('content-type')?.startsWith('image/') ? response.blob() : response.json();
+  }
+  const error = await response.json().catch(() => ({}));
+  if (response.status === 401 && path !== '/auth/token') signOut();
+  throw new Error(typeof error.detail === 'string' ? error.detail : `Request failed (${response.status}).`);
+}
+
+async function list(path, filters = {}) {
+  const all = [];
+  let total;
+  do {
+    const query = new URLSearchParams({ ...filters, skip: all.length, limit: 100 });
+    const result = await api(`${path}?${query}`);
+    all.push(...result.items);
+    total = result.total;
+    if (!result.items.length) break;
+  } while (all.length < total);
+  return all;
+}
+
+function message(container, text, failed = false) {
+  const target = container.querySelector('[data-notice]');
+  target.textContent = text;
+  target.classList.toggle('error', failed);
+}
+
+async function busy(button, container, action) {
+  button.disabled = true;
+  message(container, '');
+  try {
+    await action();
+  } catch (error) {
+    message(container, error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function bindForm(form, action) {
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    return busy(event.submitter || form.querySelector('[type=submit]'), form,
+      () => action(Object.fromEntries(new FormData(form))));
+  });
+}
+
+function signOut() {
+  token = '';
+  localStorage.removeItem('signal_token');
+  render();
+}
+
+function logo() {
+  return '<div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Classroom Signal</span></div>';
+}
+
+function attendanceOverview(enrolled, statuses) {
+  return `<div class="overview register-overview" aria-label="Register totals">
+    <div class="metric" data-metric="ENROLLED"><span>Students in this class</span><strong>${enrolled}</strong></div>
+    ${Object.entries(statuses).map(([value, label]) =>
+      `<div class="metric" data-metric="${value}"><span>${label}</span><strong>0</strong></div>`).join('')}
+  </div>`;
+}
+
+function downloadAttendance(rows, classLabel, classId, date, statuses) {
+  const fields = [
+    ['Date', 'Class', 'Student ID', 'Student', 'Status'],
+    ...rows.map(student => [date, classLabel, student.student_number, student.name,
+      statuses[student.mark] || 'Unmarked']),
+  ];
+  function csvField(value) {
+    const text = String(value);
+    const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  }
+  const csv = fields.map(row => row.map(csvField).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `attendance-class-${classId}-${date}.csv`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function initials(student) {
+  return escape([student.first_name, student.last_name].map(name => Array.from(name.trim())[0] || '').join('').toUpperCase());
+}
+
+function loadPortrait(avatar, studentId) {
+  return api(`/students/${studentId}/photo`).then(blob => {
+    if (!avatar.isConnected) return;
+    const img = document.createElement('img');
+    img.alt = '';
+    const url = URL.createObjectURL(blob);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      avatar.replaceChildren(img);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }).catch(() => {
+    // The initials remain visible when a portrait cannot be loaded.
+  });
+}
+
+const MAX_SOURCE_PHOTO_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_UPLOAD_PHOTO_EDGE = 1600;
+
+async function prepareFacePhoto(file) {
+  if (file.size > MAX_SOURCE_PHOTO_BYTES) throw new Error('Choose a photo that is 16 MB or smaller.');
+  const image = await createImageBitmap(file).catch(() => {
+    throw new Error('Choose a valid JPG, PNG, or WebP photo.');
+  });
+  try {
+    const edge = Math.max(image.width, image.height);
+    if (edge <= MAX_UPLOAD_PHOTO_EDGE && file.size <= MAX_UPLOAD_PHOTO_BYTES) return file;
+
+    const scale = Math.min(1, MAX_UPLOAD_PHOTO_EDGE / edge);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    const resized = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!resized || resized.size > MAX_UPLOAD_PHOTO_BYTES) {
+      throw new Error('The photo could not be resized. Try a different photo.');
+    }
+    return new File([resized], 'face-photo.jpg', { type: 'image/jpeg' });
+  } finally {
+    image.close();
+  }
+}
+
+function login() {
+  app.innerHTML = `<main class="login"><div class="login-card">
+    ${logo()}
+    <h1>Sign in</h1>
+    <form id="login-form">
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Sign in</button>
+      ${notice}
+    </form>
+  </div></main>`;
+  bindForm(app.querySelector('#login-form'), async body => {
+    const result = await api('/auth/token', { method: 'POST', body });
+    token = result.access_token;
+    localStorage.setItem('signal_token', token);
+    render();
+  });
+}
+
+function currentPage() {
+  const aliases = { 'students/enroll': 'students', 'cameras/add': 'cameras', 'attendance/session': 'attendance' };
+  const path = (location.hash.slice(1) || location.pathname).replace(/^\/+|\/+$/g, '');
+  return Object.hasOwn(pages, path) ? path : aliases[path] || 'attendance';
+}
+
+async function render(feedback = '') {
+  disposePage();
+  disposePage = () => {};
+  const version = ++pageVersion;
+  if (!token) return login();
+
+  const key = currentPage();
+  const page = pages[key];
+  app.innerHTML = `<div class="layout" data-page="${key}">
+    <header class="app-bar">
+      ${logo()}
+      <nav aria-label="Main navigation">${Object.entries(pages).map(([id, item]) =>
+        `<a href="#${id}"${key === id ? ' aria-current="page"' : ''}><span class="nav-icon nav-${id}" aria-hidden="true"></span>${item.label}</a>`).join('')}</nav>
+      <details class="account-menu">
+        <summary aria-label="Account menu"><span id="account-initials" aria-hidden="true">••</span></summary>
+        <div class="account-popover">
+          <strong id="account-name">Signed in</strong>
+          <button id="sign-out" type="button" class="sign-out">Sign out</button>
+        </div>
+      </details>
+    </header>
+    <main class="workspace">
+      <header class="page-title"><h1>${page.title || page.label}</h1><p>${page.description}</p></header>
+      <p id="page-feedback" class="notice" role="status">${escape(feedback)}</p>
+      <div id="page-content" aria-busy="true"><p class="empty">Loading…</p></div>
+    </main>
+  </div>`;
+  app.querySelector('#sign-out').addEventListener('click', signOut);
+  const accountName = app.querySelector('#account-name');
+  const accountInitials = app.querySelector('#account-initials');
+  const accountMenu = app.querySelector('.account-menu');
+  accountMenu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !accountMenu.open) return;
+    accountMenu.open = false;
+    accountMenu.querySelector('summary').focus();
+  });
+  api('/auth/me').then(({ subject }) => {
+    if (!accountName.isConnected) return;
+    accountName.textContent = subject;
+    accountInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
+  }).catch(() => {});
+  const content = app.querySelector('#page-content');
+  try {
+    await { attendance, students, classes, cameras }[key](content, version);
+  } catch (error) {
+    if (version !== pageVersion) return;
+    content.innerHTML = `<div class="panel"><p role="alert">${escape(error.message)}</p>
+      <button type="button" id="retry">Try again</button></div>`;
+    content.querySelector('#retry').addEventListener('click', () => render());
+  } finally {
+    content.removeAttribute('aria-busy');
+  }
+}
+
+async function students(container) {
+  const directory = await list('/students', { include_photo: true });
+  const rows = directory.filter(student => student.is_active);
+  const deleted = directory.filter(student => !student.is_active);
+  if (!container.isConnected) return;
+  container.innerHTML = `<div class="split student-split">
+    <section class="panel"><div class="section-heading"><h2>Student directory</h2><span id="directory-count" role="status">${rows.length} total</span></div>
+      ${rows.length ? `<label class="directory-search">Find a student<input type="search" id="student-search" placeholder="Name or student ID"></label>
+      <p id="student-no-results" class="empty" hidden>No students match your search.</p>
+      <ul class="rows student-rows">${rows.map(student => `<li>
+        <div class="student-identity">
+          <div class="avatar"${student.has_photo ? ` data-portrait="${student.id}"` : ''}>${initials(student)}</div>
+          <span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small>
+            <small class="face-state${student.face_enrolled ? ' ready' : ''}">${student.face_enrolled ? 'Face enrolled' : 'Face setup needed'}</small></span>
+        </div>
+        <div class="actions">
+          <button type="button" data-edit="${student.id}">Manage</button>
+          ${student.is_active ? `<button type="button" class="enroll-button" data-enroll="${student.id}">Enroll</button>` : ''}
+        </div>
+      </li>`).join('')}</ul>` : empty('No active students. Add a student or restore a deleted record.')}
+      ${deleted.length ? `<details id="deleted-students" class="deleted-students">
+        <summary>Deleted students (${deleted.length})</summary>
+        <ul class="rows">${deleted.map(student => `<li>
+          <span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small></span>
+          <button type="button" data-restore="${student.id}">Restore</button>
+        </li>`).join('')}</ul>
+      </details>` : ''}
+    </section>
+    <section class="panel" id="student-editor"><h2>Add student</h2>
+      <form>
+        <div class="photo-field">
+          <div class="avatar" id="student-photo-preview" aria-hidden="true"></div>
+          <div class="photo-control">
+            <label>Face photo<input name="photo" type="file" required accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help"></label>
+            <small id="photo-help">One clear, front-facing photo. JPG, PNG, or WebP, up to 16 MB. Large photos resize automatically.</small>
+          </div>
+        </div>
+        <label>Student ID<input name="student_number" maxlength="100" required></label>
+        <div class="name-fields">
+          <label>First name<input name="first_name" maxlength="120" required></label>
+          <label>Last name<input name="last_name" maxlength="120" required></label>
+        </div>
+        <label class="photo-consent"><input type="checkbox" name="consent" required> I have permission to enroll this student's face for attendance.</label>
+        <div class="actions"><button type="submit" class="primary">Add student</button>
+          <button type="button" data-cancel hidden>Cancel</button></div>
+        ${notice}
+      </form>
+      <div id="student-management" hidden></div>
+    </section>
+  </div>
+  <dialog id="delete-student-dialog">
+    <h2>Delete student?</h2>
+    <p>The student will be removed from all class rosters, and their photo and face template will be deleted. Saved attendance will remain in the register.</p>
+    <form><div class="actions">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="danger-button">Delete student</button>
+    </div>${notice}</form>
+  </dialog>`;
+  const editor = container.querySelector('#student-editor');
+  const form = editor.querySelector('form');
+  const submit = form.querySelector('[type=submit]');
+  const cancel = form.querySelector('[data-cancel]');
+  const photo = form.elements.namedItem('photo');
+  const consent = form.elements.namedItem('consent');
+  const preview = form.querySelector('#student-photo-preview');
+  const management = editor.querySelector('#student-management');
+  const deleteDialog = container.querySelector('#delete-student-dialog');
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      loadPortrait(entry.target, entry.target.dataset.portrait);
+    }
+  });
+  for (const avatar of container.querySelectorAll('[data-portrait]')) observer.observe(avatar);
+  const search = container.querySelector('#student-search');
+  if (search) {
+    const entries = Array.from(container.querySelectorAll('.student-rows > li'));
+    const labels = rows.map(student => `${fullName(student)} ${student.student_number}`.toLowerCase());
+    const count = container.querySelector('#directory-count');
+    const emptyResult = container.querySelector('#student-no-results');
+    search.addEventListener('input', () => {
+      const words = search.value.trim().toLowerCase().split(/\s+/);
+      let visible = 0;
+      entries.forEach((entry, index) => {
+        entry.hidden = !words.every(word => labels[index].includes(word));
+        if (!entry.hidden) visible++;
+      });
+      count.textContent = visible === rows.length ? `${rows.length} total` : `${visible} of ${rows.length}`;
+      emptyResult.hidden = visible !== 0;
+    });
+  }
+  disposePage = () => observer.disconnect();
+  let editing;
+  let restoring = false;
+  let currentStudent;
+  let photoPreviewVersion = 0;
+  let photoPreparation;
+  function showSavedPortrait() {
+    const placeholder = document.createElement('span');
+    if (currentStudent) placeholder.innerHTML = initials(currentStudent);
+    preview.replaceChildren(placeholder);
+    if (currentStudent?.has_photo) loadPortrait(placeholder, currentStudent.id);
+  }
+  function edit(student, restore = false) {
+    const keepPhoto = restore && !editing &&
+      form.elements.student_number.value.trim() === student.student_number && photo.files.length;
+    editing = student?.id;
+    restoring = restore;
+    currentStudent = student;
+    editor.querySelector('h2').textContent = restore ? 'Restore student' : student ? 'Manage student' : 'Add student';
+    form.elements.student_number.readOnly = Boolean(student);
+    form.elements.student_number.value = student?.student_number || '';
+    form.elements.first_name.value = student?.first_name || '';
+    form.elements.last_name.value = student?.last_name || '';
+    submit.textContent = restore ? 'Restore student' : student ? 'Save changes' : 'Add student';
+    cancel.hidden = !student;
+    if (!keepPhoto) {
+      photo.value = '';
+      photo.setCustomValidity('');
+      photoPreparation = undefined;
+      consent.checked = false;
+      photoPreviewVersion++;
+      showSavedPortrait();
+    }
+    photo.required = !student || restore;
+    consent.required = photo.required;
+    consent.closest('label').hidden = !consent.required;
+    message(form, '');
+    editor.scrollIntoView({ block: 'nearest' });
+    form.elements.first_name.focus();
+    management.hidden = !student || restore;
+    if (!management.hidden) loadManagement(student);
+  }
+  async function loadManagement(student, feedback = '') {
+    management.innerHTML = `<div class="section-heading"><h2>Class placement</h2></div>
+      <div id="student-placement"><p class="empty">Loading classes…</p></div>
+      <div class="management-danger"><button type="button" class="danger-button" data-delete>Delete student</button></div>`;
+    management.querySelector('[data-delete]').onclick = () => {
+      message(deleteDialog, '');
+      deleteDialog.showModal();
+    };
+    const placement = management.querySelector('#student-placement');
+    try {
+      const [groups, result] = await Promise.all([list('/classes'), api(`/students/${student.id}/enrollments`)]);
+      if (student.id !== editing || !placement.isConnected) return;
+      const memberships = groups.filter(group => result.items.some(row => row.class_id === group.id));
+      if (!memberships.length) {
+        placement.innerHTML = '<p class="muted">This student is not enrolled in a class.</p>';
+        return;
+      }
+      placement.innerHTML = `<form>
+        <label>Move from<select name="from_class_id">${classOptions(memberships)}</select></label>
+        <label>Move to<select name="to_class_id" required></select></label>
+        <button type="submit" class="enroll-button">Move student</button>${notice}
+      </form>`;
+      const move = placement.querySelector('form');
+      const from = move.elements.namedItem('from_class_id');
+      const to = move.elements.namedItem('to_class_id');
+      const submitMove = move.querySelector('[type=submit]');
+      const destinations = () => {
+        to.innerHTML = '<option value="">Select a class</option>' + groups
+          .filter(group => String(group.id) !== from.value)
+          .map(group => option(group.id, `${className(group)} · Class #${group.id}`)).join('');
+        submitMove.disabled = groups.length < 2;
+      };
+      destinations();
+      from.addEventListener('change', destinations);
+      if (feedback) message(move, feedback);
+      else if (groups.length < 2) message(move, 'Create another class before moving this student.');
+      bindForm(move, async values => {
+        await api(`/students/${student.id}/transfer`, { method: 'POST', body: {
+          from_class_id: Number(values.from_class_id), to_class_id: Number(values.to_class_id),
+        } });
+        if (placement.isConnected && editing === student.id) await loadManagement(student, 'Student moved.');
+      });
+    } catch (error) {
+      if (placement.isConnected) placement.innerHTML = `<p role="alert">${escape(error.message)}</p>`;
+    }
+  }
+  deleteDialog.querySelector('[data-close]').addEventListener('click', () => deleteDialog.close());
+  bindForm(deleteDialog.querySelector('form'), async () => {
+    await api(`/students/${editing}`, { method: 'DELETE' });
+    deleteDialog.close();
+    if (container.isConnected) await render('Student deleted. Saved attendance was kept.');
+  });
+  photo.addEventListener('change', async () => {
+    const version = ++photoPreviewVersion;
+    const file = photo.files[0];
+    consent.required = !editing || restoring || Boolean(file);
+    consent.closest('label').hidden = !consent.required;
+    photo.setCustomValidity('');
+    message(form, '');
+    photoPreparation = file ? prepareFacePhoto(file) : undefined;
+    if (!photoPreparation) return showSavedPortrait();
+    let upload;
+    try {
+      upload = await photoPreparation;
+    } catch (error) {
+      if (version === photoPreviewVersion) {
+        photo.setCustomValidity(error.message);
+        message(form, error.message, true);
+        showSavedPortrait();
+      }
+      return;
+    }
+    if (version !== photoPreviewVersion || !form.isConnected) return;
+    const img = new Image();
+    img.alt = '';
+    const url = URL.createObjectURL(upload);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (version === photoPreviewVersion) preview.replaceChildren(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      if (version === photoPreviewVersion) {
+        photo.setCustomValidity('Choose a valid JPG, PNG, or WebP photo.');
+        photo.reportValidity();
+        showSavedPortrait();
+      }
+    };
+    img.src = url;
+  });
+  cancel.addEventListener('click', () => edit());
+  for (const button of container.querySelectorAll('[data-edit]')) {
+    button.addEventListener('click', () => edit(rows.find(student => student.id === Number(button.dataset.edit))));
+  }
+  for (const button of container.querySelectorAll('[data-restore]')) {
+    button.addEventListener('click', () => edit(deleted.find(student => student.id === Number(button.dataset.restore)), true));
+  }
+  for (const button of container.querySelectorAll('[data-enroll]')) {
+    button.addEventListener('click', () => {
+      selection.studentId = button.dataset.enroll;
+      location.hash = 'classes';
+    });
+  }
+  bindForm(form, async values => {
+    const { student_number, first_name, last_name } = values;
+    if ((!editing && !student_number.trim()) || !first_name.trim() || !last_name.trim()) {
+      throw new Error('Enter a student ID and both names.');
+    }
+    const body = { first_name: first_name.trim(), last_name: last_name.trim() };
+    const studentId = editing;
+    const isRestore = restoring;
+    if (!studentId && deleted.some(student => student.student_number === student_number.trim())) {
+      container.querySelector('#deleted-students').open = true;
+      throw new Error('That ID belongs to a deleted student. Choose Restore in Deleted students.');
+    }
+    if (values.photo.size) {
+      const upload = await (photoPreparation || prepareFacePhoto(values.photo));
+      const multipart = new FormData();
+      for (const [key, value] of Object.entries({
+        ...body, student_number: student_number.trim(), photo: upload, consent_confirmed: 'true',
+        restore_deleted: String(isRestore),
+      })) {
+        multipart.append(key, value);
+      }
+      await api(studentId ? `/students/${studentId}/profile` : '/students/profile',
+        { method: studentId ? 'PUT' : 'POST', body: multipart });
+    } else if (studentId) {
+      await api(`/students/${studentId}`, { method: 'PATCH', body });
+    } else throw new Error('Upload a face photo to add this student.');
+    if (container.isConnected) await render(isRestore ? 'Student restored and face enrolled.' :
+      studentId ? 'Student profile saved.' : 'Student added.');
+  });
+}
+
+const selection = { classId: '', day: today(), rosterId: '', cameraId: '', studentId: '' };
+
+async function classes(container) {
+  const [groups, allStudents] = await Promise.all([
+    list('/classes', { include_roster_count: true }), list('/students', { active_only: true }),
+  ]);
+  selection.rosterId = groups.some(group => String(group.id) === selection.rosterId)
+    ? selection.rosterId : groups.length ? String(defaultClass(groups)) : '';
+  container.innerHTML = `<div class="split">
+    <section class="panel"><h2>Class roster</h2>
+      ${groups.length ? `<label>Class<select id="roster-class">${classOptions(groups, true)}</select></label>
+        <div id="roster"></div>` : empty('Create a class to begin enrolling students.')}
+    </section>
+    <section class="panel"><h2>Create class</h2><form id="create-class">
+      <label>Class name<input name="name" maxlength="255" required></label>
+      <label>Section <span class="optional">optional</span><input name="section" maxlength="100"></label>
+      <button type="submit" class="primary">Create class</button>
+      ${notice}
+    </form></section>
+  </div>`;
+  bindForm(container.querySelector('#create-class'), async body => {
+    if (!body.name.trim()) throw new Error('Enter a class name.');
+    const group = await api('/classes', { method: 'POST', body: { name: body.name.trim(), section: body.section.trim() || null } });
+    selection.rosterId = String(group.id);
+    if (container.isConnected) await render('Class created.');
+  });
+  if (!groups.length) return;
+  const picker = container.querySelector('#roster-class');
+  const roster = container.querySelector('#roster');
+  picker.value = selection.rosterId;
+  async function loadRoster(feedback = '') {
+    const id = picker.value;
+    selection.rosterId = id;
+    roster.innerHTML = empty('Loading roster…');
+    try {
+      const { items } = await api(`/classes/${id}/roster`);
+      if (picker.value !== id || !container.isConnected) return;
+      groups.find(group => String(group.id) === id).active_student_count = items.length;
+      picker.innerHTML = classOptions(groups, true);
+      picker.value = id;
+      const enrolled = new Set(items.map(student => student.id));
+      const candidates = allStudents.filter(student => student.is_active && !enrolled.has(student.id));
+      roster.innerHTML = `
+        ${items.length ? `<ul class="rows">${items.map(student =>
+          `<li><span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small></span></li>`).join('')}</ul>`
+          : empty('This class has no students yet.')}
+        ${candidates.length ? `<form class="enroll-form">
+          <label>Student to enroll<select name="student_id" required>
+            <option value="">Select a student</option>
+            ${candidates.map(student => option(student.id, `${fullName(student)} · ${student.student_number}`)).join('')}
+          </select></label>
+          <button type="submit" class="primary">Enroll student</button>${notice}
+        </form>` : '<p class="muted">No other active students are available to enroll.</p>'}
+        <p class="notice" role="status">${escape(feedback)}</p>
+        <a class="button" data-open-register href="#attendance">Open attendance for this class</a>`;
+      roster.querySelector('[data-open-register]').addEventListener('click', () => { selection.classId = id; });
+      const form = roster.querySelector('form');
+      if (form && candidates.some(student => String(student.id) === selection.studentId)) {
+        form.elements.namedItem('student_id').value = selection.studentId;
+      }
+      if (form) bindForm(form, async values => {
+        await api('/enrollments', { method: 'POST', body: { class_id: Number(id), student_id: Number(values.student_id) } });
+        if (selection.studentId === values.student_id) selection.studentId = '';
+        if (picker.value === id && container.isConnected) await loadRoster('Student enrolled.');
+      });
+    } catch (error) {
+      if (picker.value !== id || !container.isConnected) return;
+      roster.innerHTML = `<p role="alert">${escape(error.message)}</p><button type="button">Retry roster</button>`;
+      roster.querySelector('button').onclick = () => loadRoster();
+    }
+  }
+  picker.addEventListener('change', () => loadRoster());
+  await loadRoster();
+}
+
+async function attendance(container) {
+  const [groups, directory] = await Promise.all([
+    list('/classes', { include_roster_count: true }), api('/students?limit=1&active_only=true'),
+  ]);
+  if (!groups.length) {
+    const starter = directory.total ? 'Create a class and enroll students to start marking attendance.'
+      : 'Add a student, then create a class and enroll them to start taking attendance.';
+    container.innerHTML = `
+      <div class="overview setup-overview">
+        <a class="metric" href="#students"><span>Students</span><strong>${directory.total}</strong></a>
+        <a class="metric" href="#classes"><span>Classes</span><strong>0</strong></a>
+      </div>
+      <section class="panel setup-panel"><h2>Set up your register</h2><p>${starter}</p>
+        <div class="actions">
+          <a class="button primary" href="#${directory.total ? 'classes' : 'students'}">${directory.total ? 'Create a class' : 'Add a student'}</a>
+          ${directory.total ? '' : '<a class="button" href="#classes">Go to Classes</a>'}
+        </div>
+      </section>`;
+    return;
+  }
+  selection.classId = groups.some(group => String(group.id) === selection.classId)
+    ? selection.classId : String(defaultClass(groups));
+  container.innerHTML = `<div class="attendance-workspace">
+    <section class="panel attendance-filters">
+      <div class="filters">
+        <label>Class<select id="attendance-class">${classOptions(groups, true)}</select></label>
+        <label>Date<input type="date" id="attendance-day" min="2000-01-01" max="9998-12-31" required></label>
+      </div>
+      <a class="directory-link" href="#students">${directory.total} active student${directory.total === 1 ? '' : 's'} in the directory</a>
+    </section>
+    <div id="register-totals" hidden></div>
+    <div class="attendance-detail">
+      <section class="panel" id="register" aria-label="Class register"></section>
+      <section id="automatic-controls" class="panel automatic-controls" hidden>
+        <div class="section-heading"><h2>Camera attendance</h2><span id="automatic-badge" class="badge" hidden></span></div>
+        <div class="camera-visual" aria-hidden="true"><span class="camera-lens"></span><span id="attendance-camera-name"></span></div>
+        <p id="automatic-status" role="status"></p>
+        <label><span class="camera-select-label">Camera <span id="attendance-camera-health" class="badge" hidden></span></span>
+          <select id="attendance-camera"></select></label>
+        <div class="actions">
+          <button type="button" id="automatic-toggle" class="primary" disabled>Start camera attendance</button>
+          <a class="button" href="#cameras">Live Cameras</a>
+        </div>
+        ${notice}
+      </section>
+    </div>
+  </div>`;
+  const group = container.querySelector('#attendance-class');
+  const day = container.querySelector('#attendance-day');
+  const register = container.querySelector('#register');
+  const totals = container.querySelector('#register-totals');
+  const automatic = container.querySelector('#automatic-controls');
+  const autoStatus = automatic.querySelector('#automatic-status');
+  const autoBadge = automatic.querySelector('#automatic-badge');
+  const autoCamera = automatic.querySelector('#attendance-camera');
+  const autoCameraName = automatic.querySelector('#attendance-camera-name');
+  const autoCameraHealth = automatic.querySelector('#attendance-camera-health');
+  const autoButton = automatic.querySelector('#automatic-toggle');
+  group.value = selection.classId;
+  day.value = selection.day;
+  let requestVersion = 0;
+  let registerForm;
+  let registerDirty = false;
+  let autoState;
+  let selectedRun = '';
+  let autoBusy = false;
+  let autoRefresh = 0;
+  let healthRefresh = 0;
+
+  function automaticPath() {
+    return `/classes/${group.value}/attendance/${day.value}/automatic`;
+  }
+
+  async function showCameraHealth() {
+    const id = autoCamera.value;
+    const version = ++healthRefresh;
+    autoCameraName.textContent = autoCamera.selectedOptions[0]?.textContent || 'Camera';
+    autoCameraHealth.hidden = !id;
+    if (!id) return;
+    if (autoCameraHealth.dataset.cameraId !== id) {
+      autoCameraHealth.dataset.cameraId = id;
+      autoCameraHealth.textContent = 'Checking';
+      autoCameraHealth.classList.remove('online');
+    }
+    try {
+      const health = await api(`/cameras/${id}/health`);
+      if (version !== healthRefresh || !automatic.isConnected) return;
+      autoCameraHealth.textContent = health.connected ? 'Online' : 'Offline';
+      autoCameraHealth.classList.toggle('online', Boolean(health.connected));
+    } catch {
+      if (version !== healthRefresh || !automatic.isConnected) return;
+      autoCameraHealth.textContent = 'Unavailable';
+      autoCameraHealth.classList.remove('online');
+    }
+  }
+  autoCamera.addEventListener('change', showCameraHealth);
+
+  async function syncAutomatic() {
+    if (!container.isConnected || autoBusy) return;
+    const version = ++autoRefresh;
+    const path = automaticPath();
+    automatic.hidden = day.value !== today();
+    if (automatic.hidden) return;
+    try {
+      const current = await api(path);
+      if (version !== autoRefresh || !automatic.isConnected) return;
+      const changed = selectedRun === path && (autoState?.marked !== current.marked || autoState?.running !== current.running);
+      selectedRun = path;
+      autoState = current;
+      autoButton.textContent = current.running ? 'Stop camera attendance' : 'Start camera attendance';
+      autoButton.classList.toggle('danger-button', current.running);
+      autoButton.disabled = !autoCamera.options.length && !current.running;
+      autoCamera.disabled = current.running;
+      if (current.running) autoCamera.value = String(current.camera_id);
+      showCameraHealth();
+      autoBadge.hidden = false;
+      autoBadge.textContent = current.error ? 'Stopped' : current.running ? 'Scanning' : 'Idle';
+      autoBadge.classList.toggle('online', current.running);
+      autoStatus.textContent = current.error || (current.running
+        ? `${current.roster_size} enrolled faces · ${current.marked} marked this run`
+        : 'Connect a camera on Live Cameras, then start scanning this class.');
+      if (changed && !registerDirty) await loadRegister();
+    } catch (error) {
+      if (version === autoRefresh && automatic.isConnected) autoStatus.textContent = error.message;
+    }
+  }
+
+  autoButton.addEventListener('click', () => busy(autoButton, automatic, async () => {
+    autoBusy = true;
+    autoRefresh++;
+    group.disabled = day.disabled = true;
+    try {
+      const method = autoState?.running ? 'DELETE' : 'POST';
+      await api(automaticPath(), {
+        method, body: method === 'POST' ? { camera_id: Number(autoCamera.value) } : undefined,
+      });
+    } finally {
+      autoBusy = false;
+      group.disabled = day.disabled = false;
+      await syncAutomatic();
+      setTimeout(() => { autoButton.disabled = !autoCamera.options.length && !autoState?.running; }, 0);
+    }
+  }));
+
+  async function loadRegister(feedback = '') {
+    const version = ++requestVersion;
+    const id = group.value;
+    const date = day.value;
+    selection.classId = id;
+    registerDirty = false;
+    totals.hidden = true;
+    if (!day.checkValidity()) {
+      register.innerHTML = empty('Choose a valid date.');
+      return;
+    }
+    selection.day = date;
+    register.innerHTML = empty('Loading register…');
+    try {
+      const path = `/classes/${id}/attendance/${date}`;
+      const { students: roster } = await api(path);
+      if (version !== requestVersion || !container.isConnected) return;
+      const statuses = { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late' };
+      totals.innerHTML = attendanceOverview(roster.filter(student => student.can_mark).length, statuses);
+      totals.hidden = false;
+      if (!roster.length) {
+        register.innerHTML = '<div class="empty">No students are enrolled in this class. <a href="#classes">Open Classes</a></div>';
+        return;
+      }
+      register.innerHTML = `<form>
+        <div class="register-title"><h2>Class register</h2><div class="mark-progress">
+          <p id="mark-count"></p><progress id="register-progress" max="${roster.length}" value="0" aria-label="Attendance marks completed"></progress>
+        </div></div>
+        <div class="register-head" aria-hidden="true"><span>Student</span><span>Attendance status</span></div>
+        <ul class="rows register-rows">${roster.map(student => `<li>
+          <label for="mark-${student.id}"><strong>${escape(student.name)}</strong><small>${escape(student.student_number)}</small></label>
+          <select id="mark-${student.id}" name="${student.id}" aria-label="Attendance for ${escape(student.name)}"${student.can_mark ? '' : ' disabled'}>
+            <option value=""${student.mark ? ' disabled' : ''}>Unmarked</option>
+            ${Object.entries(statuses).map(([value, label]) =>
+              `<option value="${value}"${student.mark === value ? ' selected' : ''}>${label}</option>`).join('')}
+          </select></li>`).join('')}</ul>
+        <div class="actions register-actions">
+          <button type="submit" class="primary" disabled>Save attendance</button>
+          <button type="button" id="export-register">Export CSV</button>
+          <button type="button" id="clear-register" class="clear-button" disabled>Clear marks</button>
+        </div>
+        ${notice}
+      </form>
+      <dialog id="clear-register-dialog" aria-labelledby="clear-register-title">
+        <h2 id="clear-register-title">Clear saved marks?</h2>
+        <p id="clear-register-scope"></p>
+        <form><div class="actions">
+          <button type="button" data-cancel-clear autofocus>Cancel</button>
+          <button type="submit" class="danger-button">Clear marks</button>
+        </div>${notice}</form>
+      </dialog>`;
+      const form = register.querySelector('form');
+      registerForm = form;
+      const initial = Object.fromEntries(roster.map(student => [student.id, student.mark || '']));
+      const submit = form.querySelector('[type=submit]');
+      const exportButton = form.querySelector('#export-register');
+      const clearButton = form.querySelector('#clear-register');
+      const clearDialog = register.querySelector('#clear-register-dialog');
+      const classLabel = className(groups.find(item => String(item.id) === id));
+      exportButton.addEventListener('click', () => busy(exportButton, form, async () => {
+        const latest = await api(path);
+        downloadAttendance(latest.students, `${classLabel} · Class #${id}`, id, date, statuses);
+      }));
+      clearButton.addEventListener('click', () => {
+        if (selectedRun === automaticPath() && autoState?.running) {
+          return message(form, 'Stop camera attendance before clearing marks.', true);
+        }
+        clearDialog.querySelector('#clear-register-scope').textContent =
+          `This clears saved attendance for ${classLabel} (Class #${id}) on ${date}. The roster stays enrolled.` +
+          (registerDirty ? ' Unsaved edits in this register will also be discarded.' : '');
+        message(clearDialog, '');
+        clearDialog.showModal();
+      });
+      clearDialog.querySelector('[data-cancel-clear]').addEventListener('click', () => clearDialog.close());
+      bindForm(clearDialog.querySelector('form'), async () => {
+        const result = await api(path, { method: 'DELETE' });
+        clearDialog.close();
+        if (form.isConnected) {
+          await loadRegister(`Cleared ${result.cleared} attendance mark${result.cleared === 1 ? '' : 's'}.`);
+        }
+      });
+      function changes(values) {
+        return Object.fromEntries(Object.entries(values).filter(([id, value]) => value && value !== initial[id]));
+      }
+      function showCount() {
+        const values = Object.fromEntries(new FormData(form));
+        for (const select of form.querySelectorAll('select')) select.dataset.mark = select.value;
+        const marks = Array.from(form.querySelectorAll('select'), select => select.value);
+        for (const metric of totals.querySelectorAll('[data-metric]:not([data-metric=ENROLLED])')) {
+          metric.querySelector('strong').textContent = marks.filter(mark => mark === metric.dataset.metric).length;
+        }
+        const count = marks.filter(Boolean).length;
+        register.querySelector('#mark-count').textContent = `${count} of ${roster.length} marked`;
+        register.querySelector('#register-progress').value = count;
+        registerDirty = Boolean(Object.keys(changes(values)).length);
+        submit.disabled = !registerDirty;
+        clearButton.disabled = !Object.values(initial).some(Boolean);
+      }
+      form.addEventListener('change', showCount);
+      showCount();
+      if (feedback) message(form, feedback);
+      bindForm(form, async values => {
+        const marks = changes(values);
+        if (!Object.keys(marks).length) return;
+        const controls = [...form.querySelectorAll('select:enabled'), group, day];
+        controls.forEach(control => { control.disabled = true; });
+        try {
+          const result = await api(path, { method: 'PUT', body: { marks } });
+          for (const [studentId, mark] of Object.entries(marks)) {
+            initial[studentId] = mark;
+            form.elements.namedItem(studentId).options[0].disabled = true;
+          }
+          message(form, `Saved attendance for ${result.saved} student${result.saved === 1 ? '' : 's'}.`);
+        } finally {
+          controls.forEach(control => { control.disabled = false; });
+          setTimeout(() => { if (registerForm === form && form.isConnected) showCount(); }, 0);
+        }
+      });
+    } catch (error) {
+      if (version !== requestVersion || !container.isConnected) return;
+      register.innerHTML = `<p role="alert">${escape(error.message)}</p><button type="button">Retry register</button>`;
+      register.querySelector('button').onclick = () => loadRegister();
+    }
+  }
+  const changeRegister = () => {
+    autoButton.disabled = true;
+    loadRegister();
+    syncAutomatic();
+  };
+  group.addEventListener('change', changeRegister);
+  day.addEventListener('change', changeRegister);
+  await Promise.all([
+    loadRegister(),
+    list('/cameras/').then(cameras => {
+      autoCamera.innerHTML = cameras.filter(camera => ['webcam', 'rtsp'].includes(camera.camera_type))
+        .map(camera => option(camera.id, camera.name)).join('');
+    }).catch(error => { autoStatus.textContent = error.message; }),
+  ]);
+  if (!container.isConnected) return;
+  await syncAutomatic();
+  if (!container.isConnected) return;
+  const interval = setInterval(syncAutomatic, 2000);
+  disposePage = () => clearInterval(interval);
+}
+
+async function cameras(container, version) {
+  const cameras = (await list('/cameras/')).filter(camera => ['webcam', 'rtsp'].includes(camera.camera_type));
+  if (version !== pageVersion) return;
+  selection.cameraId = cameras.some(camera => String(camera.id) === selection.cameraId)
+    ? selection.cameraId : String(cameras[0]?.id ?? '');
+  container.innerHTML = `<div class="split camera-split">
+    <section class="panel"><h2>Live preview</h2>
+      ${cameras.length ? `<div class="camera-toolbar">
+        <label>Camera<select id="camera-picker">${cameras.map(camera => option(camera.id, camera.name)).join('')}</select></label>
+        <span id="camera-state" class="badge">Checking</span>
+      </div>
+      <div class="preview"><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
+      <div class="actions camera-controls"><button id="camera-connection" type="button" disabled>Connect</button>${notice}</div>`
+      : empty('Add a laptop webcam or an RTSP camera to view its feed.')}
+    </section>
+    <section class="panel"><h2>Add camera</h2><form id="camera-form">
+      <label>Name<input name="name" required maxlength="255"></label>
+      <label>Source<select name="camera_type">
+        <option value="webcam">Laptop webcam or USB camera</option>
+        <option value="rtsp">RTSP network camera</option>
+      </select></label>
+      <label id="webcam-fields">Webcam index<input name="index" type="number" min="0" step="1" value="0" required>
+        <small>Use 0 for the default camera on the backend computer.</small>
+      </label>
+      <fieldset id="rtsp-fields" hidden disabled>
+        <label>RTSP URL<input name="url" type="url" maxlength="512" placeholder="rtsp://camera-address/stream" required></label>
+        <label>Camera username <span class="optional">optional</span><input name="username" autocomplete="off"></label>
+        <label>Camera password <span class="optional">optional</span><input name="password" type="password" autocomplete="new-password"></label>
+      </fieldset>
+      <div class="actions">
+        <button id="test-camera" type="button">Test webcam</button>
+        <button type="submit" class="primary">Save camera</button>
+      </div>${notice}
+    </form></section>
+  </div>`;
+  const form = container.querySelector('#camera-form');
+  const source = form.elements.namedItem('camera_type');
+  const index = form.elements.namedItem('index');
+  const url = form.elements.namedItem('url');
+  const test = form.querySelector('#test-camera');
+  const save = form.querySelector('[type=submit]');
+  function updateSource() {
+    const network = source.value === 'rtsp';
+    form.querySelector('#webcam-fields').hidden = network;
+    index.disabled = network;
+    form.querySelector('#rtsp-fields').hidden = !network;
+    form.querySelector('#rtsp-fields').disabled = !network;
+    test.textContent = network ? 'Test RTSP stream' : 'Test webcam';
+    message(form, '');
+  }
+  source.addEventListener('change', updateSource);
+  function cameraSource() {
+    const values = Object.fromEntries(new FormData(form));
+    const stream = values.camera_type === 'webcam' ? values.index : values.url.trim();
+    if (values.camera_type === 'rtsp' && !/^rtsps?:\/\//i.test(stream)) {
+      throw new Error('Enter a URL that starts with rtsp:// or rtsps://.');
+    }
+    return { camera_type: values.camera_type, stream_url: stream,
+      username: values.username?.trim() || null, password: values.password || null };
+  }
+  test.addEventListener('click', () => {
+    const input = source.value === 'webcam' ? index : url;
+    if (!input.reportValidity()) return;
+    return busy(test, form, async () => {
+      const body = cameraSource();
+      const controls = [...form.querySelectorAll('input:enabled, select:enabled'), save];
+      controls.forEach(control => { control.disabled = true; });
+      message(form, 'Testing camera…');
+      try {
+        const result = await api('/camera-setup/test-stream', { method: 'POST', body });
+        message(form, result.compatible ? `Camera test passed (${result.resolution}).`
+          : result.error || 'The camera did not return a frame.', !result.compatible);
+      } finally {
+        controls.forEach(control => { control.disabled = false; });
+      }
+    });
+  });
+  bindForm(form, async values => {
+    if (!values.name.trim()) throw new Error('Enter a camera name.');
+    const body = { ...cameraSource(), name: values.name.trim() };
+    const saved = await api('/camera-setup/save', { method: 'POST', body });
+    selection.cameraId = String(saved.id);
+    if (container.isConnected) await render('Camera saved. Select Connect to start the preview.');
+  });
+  if (!cameras.length) return;
+
+  const panel = container.querySelector('.camera-split > section');
+  const picker = panel.querySelector('#camera-picker');
+  const badge = panel.querySelector('#camera-state');
+  const connection = panel.querySelector('#camera-connection');
+  const status = panel.querySelector('#preview-status');
+  const image = panel.querySelector('#preview-image');
+  picker.value = selection.cameraId;
+  let online = false;
+  let healthVersion = 0;
+
+  function preview(id) {
+    const controller = new AbortController();
+    let frameUrl;
+    let timer;
+    disposePage = () => {
+      controller.abort();
+      clearTimeout(timer);
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
+    };
+    async function poll() {
+      try {
+        const frame = await api(`/camera-setup/${id}/preview`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const oldUrl = frameUrl;
+        frameUrl = URL.createObjectURL(frame);
+        image.src = frameUrl;
+        image.hidden = false;
+        status.hidden = true;
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+      } catch {
+        if (controller.signal.aborted) return;
+        status.textContent = 'Waiting for a camera frame…';
+        status.hidden = false;
+        image.hidden = true;
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(poll, 700);
+      }
+    }
+    return poll();
+  }
+
+  async function refreshCamera() {
+    const id = picker.value;
+    const version = ++healthVersion;
+    selection.cameraId = id;
+    disposePage();
+    image.hidden = true;
+    image.removeAttribute('src');
+    status.hidden = false;
+    status.textContent = 'Checking connection…';
+    badge.textContent = 'Checking';
+    badge.classList.remove('online');
+    delete connection.dataset.action;
+    connection.disabled = true;
+    try {
+      const health = await api(`/cameras/${id}/health`);
+      if (version !== healthVersion || !panel.isConnected) return;
+      online = Boolean(health.connected);
+      badge.textContent = online ? 'Online' : 'Offline';
+      badge.classList.toggle('online', online);
+      connection.textContent = online ? 'Disconnect' : 'Connect';
+      connection.dataset.action = online ? 'disconnect' : 'connect';
+      connection.disabled = false;
+      status.textContent = online ? 'Waiting for a camera frame…' : 'Connect to view the live feed.';
+      if (online) preview(id);
+    } catch (error) {
+      if (version !== healthVersion || !panel.isConnected) return;
+      badge.textContent = 'Unavailable';
+      status.textContent = error.message;
+      connection.textContent = 'Retry';
+      connection.disabled = false;
+    }
+  }
+
+  connection.addEventListener('click', () => {
+    if (connection.textContent === 'Retry') return refreshCamera();
+    return busy(connection, panel, async () => {
+      picker.disabled = true;
+      const disconnect = online;
+      try {
+        await api(`/cameras/${picker.value}/${disconnect ? 'disconnect' : 'connect'}`, { method: 'POST' });
+        if (!panel.isConnected) return;
+        await refreshCamera();
+        message(panel, disconnect ? 'Camera disconnected.' : 'Camera connected.');
+      } finally {
+        picker.disabled = false;
+      }
+    });
+  });
+  picker.addEventListener('change', () => {
+    message(panel, '');
+    refreshCamera();
+  });
+  await refreshCamera();
+}
+
+window.addEventListener('hashchange', () => {
+  window.scrollTo(0, 0);
+  render();
+});
+render();
+

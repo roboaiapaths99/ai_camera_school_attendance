@@ -1,0 +1,11 @@
+.git
+.gitignore
+.venv
+.venv312
+**/*.bak
+**/__pycache__
+**/.pytest_cache
+backups
+secrets
+*.log
+performance-report.json

@@ -1,0 +1,14 @@
+services:
+  backend:
+    build:
+      args:
+        PYTHON_IMAGE: pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+    environment:
+      DETECTION_DEVICE: cuda:0
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
