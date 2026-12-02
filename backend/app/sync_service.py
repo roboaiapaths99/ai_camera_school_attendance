@@ -111,7 +111,7 @@ class HttpCloudSyncClient:
 
 
 class DatabaseSyncOutbox:
-    """Durable PostgreSQL outbox for attendance and other local records."""
+    """Durable MongoDB outbox for attendance and other local records."""
 
     def __init__(self, session_factory, client: Optional[CloudSyncClient] = None):
         self.session_factory = session_factory

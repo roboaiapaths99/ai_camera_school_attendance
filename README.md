@@ -1,10 +1,20 @@
 # School Attendance System - Phase 2: Camera Gateway
 
-A production-grade, camera-agnostic AI-based school attendance platform built with FastAPI, PostgreSQL, Redis, and optimized for real-time performance.
+A production-grade, camera-agnostic AI-based school attendance platform built with FastAPI, MongoDB, Redis, and optimized for real-time performance.
 
 See the [quick-start guide](QUICK_START.md) for setup and the [project documentation](docs/) for phase notes and deployment guides.
 
 ## Dashboard workflow
+
+Administrators can create teacher accounts in **Teachers**, assign one or more
+classes, reset passwords, and deactivate accounts. Teachers sign in on the same
+page and can review and update daily attendance for their assigned classes.
+Teacher accounts currently do not start camera scans; an administrator connects
+the camera and runs the scan. Changing a teacher password or deactivating an
+account invalidates that teacher's existing session.
+
+For an existing MongoDB installation, back up the database before switching.
+MongoDB collections and indexes are created as data is written.
 
 Use [the local dashboard](http://127.0.0.1:3000/) after starting the backend and frontend.
 
@@ -15,14 +25,7 @@ Use [the local dashboard](http://127.0.0.1:3000/) after starting the backend and
 
 Face detection and matching run locally using the bundled [YuNet and SFace models](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html). Keep the face encryption key in `secrets/face_embedding_key` or configure `FACE_EMBEDDING_KEY_FILE` in the backend environment. Keep the same key when restoring the database. The camera attendance workflow does not perform a liveness check.
 
-The local SQLite database creates the student photo table on startup. For an existing PostgreSQL deployment, apply this schema update once before using the student photo form.
-
-```sql
-CREATE TABLE IF NOT EXISTS student_photos (
-    student_id INTEGER PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
-    image BYTEA NOT NULL
-);
-```
+MongoDB stores student photos in the `student_photos` collection.
 
 Docker uses one build recipe in `backend/Dockerfile`. The default Compose file runs the CPU setup. The optional GPU and secrets overrides configure NVIDIA access and file-backed credentials, respectively. See the [deployment guide](docs/PHASE_11_EDGE_DEPLOYMENT.md).
 
@@ -186,7 +189,7 @@ school_attendance_cameras/
 - Auto-enables debug/reload in development mode
 
 ### 2. **Database Layer** (`database.py`)
-- AsyncIO-based PostgreSQL connection pool using SQLAlchemy
+- AsyncIO-based MongoDB connection with an application session facade
 - Async context manager for session management
 - Health check support
 - Connection pooling with pre-ping validation
@@ -224,7 +227,7 @@ school_attendance_cameras/
 ### Prerequisites
 - Docker & Docker Compose
 - Python 3.11+ (for local development)
-- PostgreSQL 15+
+- MongoDB 7+
 - Redis 7+
 
 ### Local Development with Docker Compose
@@ -245,7 +248,7 @@ docker-compose up -d
 ```
 
 This starts:
-- PostgreSQL on port 5432
+- MongoDB on port 27017
 - Redis on port 6379
 - FastAPI backend on port 8000
 
@@ -417,7 +420,7 @@ For production deployment:
 
 1. Use `docker-compose.prod.yml` (future Phase 1.5)
 2. Set `ENVIRONMENT=production` in environment variables
-3. Use managed PostgreSQL and Redis services (AWS RDS, ElastiCache)
+3. Use managed MongoDB and Redis services (MongoDB Atlas, ElastiCache)
 4. Configure health checks for orchestration (Kubernetes, Docker Swarm)
 5. Set up monitoring and alerting for metrics
 6. Enable HTTPS and API authentication (future)
@@ -480,10 +483,9 @@ PORT=8000                        # Server port
 
 # Database
 DB_HOST=localhost
-DB_PORT=5432
+DB_PORT=27017
 DB_NAME=attendance_db
-DB_USER=postgres
-DB_PASSWORD=postgres
+DB_URI=mongodb://localhost:27017
 
 # Redis
 REDIS_HOST=localhost

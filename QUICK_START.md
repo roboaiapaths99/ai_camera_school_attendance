@@ -3,7 +3,7 @@
 ## 📋 What Was Built
 
 A production-grade FastAPI backend for a school attendance system with:
-- ✅ PostgreSQL database for persistent storage
+- ✅ MongoDB database for persistent storage
 - ✅ Redis cache for bounded-buffer frame storage
 - ✅ Structured JSON logging with correlation IDs
 - ✅ Health check endpoints (liveness/readiness probes)
@@ -36,7 +36,7 @@ curl http://localhost:8000/health/ready
 
 **Services:**
 - Backend API: http://localhost:8000
-- PostgreSQL: localhost:5432
+- MongoDB: localhost:27017
 - Redis: localhost:6379
 
 ### Option 2: Local Development (Python 3.11+)
@@ -54,9 +54,9 @@ pip install -r backend/requirements-dev.txt
 
 # 4. Copy environment
 cp .env.example .env.local
-# Edit .env.local if needed (defaults work for local PostgreSQL/Redis)
+# Edit .env.local if needed (defaults work for local MongoDB/Redis)
 
-# 5. Start PostgreSQL and Redis
+# 5. Start MongoDB and Redis
 # (Ensure they're running locally)
 
 # 6. Run the application
@@ -142,7 +142,7 @@ school_attendance_cameras/
 │   ├── app/
 │   │   ├── main.py              # FastAPI app factory
 │   │   ├── config.py            # Configuration
-│   │   ├── database.py          # PostgreSQL
+│   │   ├── database.py          # MongoDB connection/session facade
 │   │   ├── redis_client.py      # Redis cache
 │   │   ├── logging.py           # Structured logging
 │   │   ├── middleware.py        # Request logging
@@ -194,10 +194,9 @@ PORT=8000
 
 # Database
 DB_HOST=localhost
-DB_PORT=5432
+DB_PORT=27017
 DB_NAME=attendance_db
-DB_USER=postgres
-DB_PASSWORD=postgres
+DB_URI=mongodb://localhost:27017
 
 # Redis
 REDIS_HOST=localhost
@@ -218,7 +217,7 @@ Bounded Buffer (Redis, max 30 frames, TTL 5s)
     ↓
 AI Inference Engine (Future Phase 2-3)
     ↓
-Detection Results → PostgreSQL + Metrics
+Detection Results → MongoDB + Metrics
     ↓
 REST API (/api/v1/*)
 ```
@@ -297,8 +296,8 @@ lsof -i :8000  # On macOS/Linux
 
 ### Database connection error
 ```bash
-# Check PostgreSQL is running
-docker-compose logs postgres
+# Check MongoDB is running
+docker-compose logs mongodb
 
 # Check connection string in .env.local
 ```

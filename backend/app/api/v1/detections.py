@@ -13,8 +13,9 @@ from app.models.schemas import (
 from app.services.detection_service import DetectionService
 from app.core.exceptions import NotFoundError, DatabaseError, ValidationError
 from app.logging import get_logger
+from app.auth import require_administrator
 
-router = APIRouter(prefix="/detections", tags=["detections"])
+router = APIRouter(prefix="/detections", tags=["detections"], dependencies=[Depends(require_administrator)])
 logger = get_logger(__name__)
 
 

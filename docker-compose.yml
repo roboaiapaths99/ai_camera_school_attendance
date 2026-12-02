@@ -1,19 +1,17 @@
 services:
-  # PostgreSQL Database
-  postgres:
-    image: postgres:15-alpine
-    container_name: attendance_postgres
+  # MongoDB Database
+  mongodb:
+    image: mongo:7
+    container_name: attendance_mongodb
     restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: attendance_db
+      MONGO_INITDB_DATABASE: attendance_db
     ports:
-      - "5432:5432"
+      - "27017:27017"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mongodb_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -47,11 +45,9 @@ services:
     environment:
       ENVIRONMENT: development
       DEBUG: "true"
-      DB_HOST: postgres
-      DB_PORT: 5432
+      DB_HOST: mongodb
+      DB_PORT: 27017
       DB_NAME: attendance_db
-      DB_USER: postgres
-      DB_PASSWORD: postgres
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_DB: 0
@@ -64,7 +60,7 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -93,21 +89,19 @@ services:
     restart: unless-stopped
     environment:
       ENVIRONMENT: development
-      DB_HOST: postgres
-      DB_PORT: 5432
+      DB_HOST: mongodb
+      DB_PORT: 27017
       DB_NAME: attendance_db
-      DB_USER: postgres
-      DB_PASSWORD: postgres
       CLOUD_SYNC_ENABLED: "false"
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
     command: ["python", "-m", "app.sync_worker"]
     networks:
       - attendance_network
 
 volumes:
-  postgres_data:
+  mongodb_data:
     driver: local
   redis_data:
     driver: local

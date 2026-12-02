@@ -55,7 +55,7 @@ async def connect_camera(
             raise HTTPException(status_code=404, detail=f"Camera {camera_id} not found")
         
         # Create camera config
-        camera_type = CameraType(camera.camera_type.value)
+        camera_type = CameraType(camera.camera_type)
         stream_url = camera.stream_url
         if camera_type == CameraType.RTSP:
             stream_url = CameraCompatibilityService.with_credentials(stream_url, camera.username, camera.password)

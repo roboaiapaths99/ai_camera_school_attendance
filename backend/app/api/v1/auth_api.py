@@ -5,6 +5,13 @@ import os
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from app.auth import issue_token, AuthenticatedUser, authenticate
+from app.api.v1.production_api import db_session
+from app.models.models import StaffAccount
+from app.staff_passwords import verify_password
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+import asyncio
+import hmac
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
@@ -15,18 +22,19 @@ class LoginRequest(BaseModel):
 
 
 @router.post("/token")
-async def login(request: LoginRequest):
+async def login(request: LoginRequest, db: AsyncSession = Depends(db_session)):
     """Issue a token from deployment-provided bootstrap credentials."""
     expected_username = os.getenv("AUTH_USERNAME")
     expected_password = os.getenv("AUTH_PASSWORD")
     if (not expected_username or not expected_password) and os.getenv("ENVIRONMENT", "development") == "development":
         expected_username = "admin"
         expected_password = "admin"
-    if not expected_username or not expected_password:
-        raise HTTPException(status_code=503, detail="Token login is not configured; use an administrator-issued token")
-    if request.username != expected_username or request.password != expected_password:
+    if expected_username and expected_password and hmac.compare_digest(request.username.encode(), expected_username.encode()) and hmac.compare_digest(request.password.encode(), expected_password.encode()):
+        return {"access_token": issue_token(request.username, "admin"), "token_type": "bearer"}
+    account = await db.scalar(select(StaffAccount).where(StaffAccount.username == request.username))
+    if not account or not account.is_active or not await asyncio.to_thread(verify_password, request.password, account.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    return {"access_token": issue_token(request.username, "admin"), "token_type": "bearer"}
+    return {"access_token": issue_token(f"{account.id}-{account.credential_version}", "teacher_staff"), "token_type": "bearer"}
 
 
 @router.get("/me")

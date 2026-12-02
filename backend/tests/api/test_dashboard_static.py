@@ -45,3 +45,23 @@ async def test_dashboard_route_aliases_serve_spa_entrypoint():
             assert response.status_code == 200
             assert '<div id="app"></div>' in response.text
             assert 'src="/app.js?' in response.text
+
+
+@pytest.mark.asyncio
+async def test_unhandled_errors_keep_development_cors_headers():
+    app = create_app()
+
+    @app.get("/test-unhandled-error")
+    async def fail():
+        raise RuntimeError("test error")
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"Origin": "http://127.0.0.1:3000"},
+    ) as client:
+        response = await client.get("/test-unhandled-error")
+
+    assert response.status_code == 500
+    assert response.headers["access-control-allow-origin"] == "http://127.0.0.1:3000"

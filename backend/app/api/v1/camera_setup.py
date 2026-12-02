@@ -153,11 +153,11 @@ async def preview_camera(camera_id: int):
         raise HTTPException(status_code=404, detail="Camera is not connected")
     frame = await manager.get_latest_frame()
     if frame is None or frame.data is None:
-        raise HTTPException(status_code=404, detail="No preview frame available")
+        return Response(status_code=204)
     if isinstance(frame.data, np.ndarray) and frame.data.size == 0:
-        raise HTTPException(status_code=404, detail="No preview frame available")
+        return Response(status_code=204)
     if isinstance(frame.data, bytes) and not frame.data:
-        raise HTTPException(status_code=404, detail="No preview frame available")
+        return Response(status_code=204)
     if isinstance(frame.data, np.ndarray):
         encoded, buffer = cv2.imencode(".jpg", frame.data)
         if not encoded:

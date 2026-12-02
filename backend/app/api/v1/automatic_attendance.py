@@ -216,8 +216,9 @@ async def clear_daily_marks(
             AttendanceSessionRecord.starts_at >= datetime.combine(day, time.min),
             AttendanceSessionRecord.starts_at <= datetime.combine(day, time.max),
         )
+        session_ids = (await db.scalars(sessions)).all()
         result = await db.execute(delete(AttendanceRecord).where(
-            AttendanceRecord.class_id == class_id, AttendanceRecord.session_id.in_(sessions),
+            AttendanceRecord.class_id == class_id, AttendanceRecord.session_id.in_(session_ids),
         ).returning(
             AttendanceRecord.id, AttendanceRecord.session_id, AttendanceRecord.student_id, AttendanceRecord.state,
             AttendanceRecord.source, AttendanceRecord.recorded_at, AttendanceRecord.corrected_by,

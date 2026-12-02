@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
-from fastapi import HTTPException
 from fastapi.responses import Response
 
 from app.api.v1 import camera_setup
@@ -53,7 +52,7 @@ async def test_preview_encodes_numpy_frame(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_preview_returns_not_found_without_frame(monkeypatch):
+async def test_preview_returns_no_content_without_frame(monkeypatch):
     manager = SimpleNamespace(get_latest_frame=AsyncMock(return_value=None))
     monkeypatch.setattr(
         camera_setup,
@@ -61,7 +60,6 @@ async def test_preview_returns_not_found_without_frame(monkeypatch):
         AsyncMock(return_value=manager),
     )
 
-    with pytest.raises(HTTPException) as error:
-        await camera_setup.preview_camera(1)
+    response = await camera_setup.preview_camera(1)
 
-    assert error.value.status_code == 404
+    assert response.status_code == 204

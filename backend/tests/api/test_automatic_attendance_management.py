@@ -2,6 +2,7 @@ import asyncio
 from datetime import date
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -12,8 +13,9 @@ from sqlalchemy import select
 
 from app.api.v1 import automatic_attendance, production_api
 from app.auth import issue_token
+from app.database import _matches
 from app.main import create_app
-from app.models.models import AuditLog
+from app.models.models import AttendanceRecord, AuditLog
 
 
 @pytest.mark.asyncio
@@ -115,3 +117,38 @@ async def test_camera_marks_survive_transfer_and_deletion(async_db_session, monk
             assert '"state": "PRESENT"' in audit.details
     finally:
         await automatic_attendance.stop_all_runs()
+
+
+@pytest.mark.asyncio
+async def test_clear_daily_marks_materializes_session_ids_before_delete(monkeypatch):
+    class ScalarRows:
+        def all(self):
+            return ["daily-session"]
+
+    class DeletedRows:
+        def mappings(self):
+            return []
+
+    db = SimpleNamespace(
+        get=AsyncMock(return_value=object()),
+        scalars=AsyncMock(return_value=ScalarRows()),
+        execute=AsyncMock(return_value=DeletedRows()),
+        commit=AsyncMock(),
+    )
+    monkeypatch.setattr(automatic_attendance, "runs", {})
+
+    result = await automatic_attendance.clear_daily_marks(
+        1, date(2026, 12, 1), None, db
+    )
+
+    assert result == {"cleared": 0}
+    db.scalars.assert_awaited_once()
+    delete_statement = db.execute.await_args.args[0]
+    assert _matches(
+        AttendanceRecord(class_id=1, session_id="daily-session"),
+        delete_statement.whereclause,
+    )
+    assert not _matches(
+        AttendanceRecord(class_id=1, session_id="other-session"),
+        delete_statement.whereclause,
+    )

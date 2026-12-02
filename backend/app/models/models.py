@@ -288,6 +288,22 @@ class Teacher(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class StaffAccount(Base):
+    __tablename__ = "staff_accounts"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(100), nullable=False, unique=True, index=True)
+    display_name = Column(String(200), nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    credential_version = Column(Integer, nullable=False, default=1)
+
+
+class StaffClassAssignment(Base):
+    __tablename__ = "staff_class_assignments"
+    staff_id = Column(Integer, ForeignKey("staff_accounts.id", ondelete="CASCADE"), primary_key=True)
+    class_id = Column(Integer, ForeignKey("classes.id", ondelete="CASCADE"), primary_key=True)
+
+
 class Enrollment(Base):
     __tablename__ = "enrollments"
     id = Column(Integer, primary_key=True, index=True)

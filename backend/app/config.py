@@ -9,22 +9,32 @@ from pydantic import Field, validator
 
 
 class DatabaseSettings(BaseSettings):
-    """PostgreSQL database configuration."""
+    """MongoDB database configuration."""
     
     host: str = Field(default="localhost", description="Database host")
-    port: int = Field(default=5432, description="Database port")
+    port: int = Field(default=27017, description="MongoDB port")
     name: str = Field(default="attendance_db", description="Database name")
-    user: str = Field(default="postgres", description="Database user")
-    password: str = Field(default="postgres", description="Database password")
+    user: str = Field(default="", description="MongoDB user")
+    password: str = Field(default="", description="MongoDB password")
+
+    @property
+    def mongo_url(self) -> str:
+        """MongoDB connection URI, including optional credentials."""
+        configured_url = os.getenv("DB_URI") or os.getenv("MONGODB_URI")
+        if configured_url:
+            return configured_url
+        if self.user:
+            return f"mongodb://{self.user}:{self._password()}@{self.host}:{self.port}/"
+        return f"mongodb://{self.host}:{self.port}/"
     
     @property
     def url(self) -> str:
-        """PostgreSQL connection URL."""
+        """Legacy alias retained for integrations; use ``mongo_url``."""
         return f"postgresql://{self.user}:{self._password()}@{self.host}:{self.port}/{self.name}"
     
     @property
     def async_url(self) -> str:
-        """Async PostgreSQL connection URL for SQLAlchemy."""
+        """Legacy URL alias retained for older integrations."""
         configured_url = os.getenv("DATABASE_URL")
         if configured_url:
             if configured_url.startswith("postgresql://"):
@@ -35,10 +45,8 @@ class DatabaseSettings(BaseSettings):
         return f"postgresql+asyncpg://{self.user}:{self._password()}@{self.host}:{self.port}/{self.name}"
 
     def effective_async_url(self, environment: str) -> str:
-        """Database URL used by the running application."""
-        if not os.getenv("DATABASE_URL") and environment == "development" and not os.getenv("DB_HOST"):
-            return "sqlite+aiosqlite:///./attendance_dev.db"
-        return self.async_url
+        """Return the configured MongoDB URI for compatibility with callers."""
+        return self.mongo_url
 
     def _password(self) -> str:
         path = os.getenv("DB_PASSWORD_FILE")

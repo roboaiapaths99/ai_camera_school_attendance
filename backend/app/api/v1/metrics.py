@@ -9,8 +9,9 @@ from app.models.schemas import CameraMetricsResponse, SystemMetricsResponse
 from app.services.metrics_service import MetricsService
 from app.core.exceptions import DatabaseError
 from app.logging import get_logger
+from app.auth import require_administrator
 
-router = APIRouter(prefix="/metrics", tags=["metrics"])
+router = APIRouter(prefix="/metrics", tags=["metrics"], dependencies=[Depends(require_administrator)])
 logger = get_logger(__name__)
 
 

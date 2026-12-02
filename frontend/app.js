@@ -1,10 +1,11 @@
 const host = location.port === '3000' ? 'http://127.0.0.1:8000' : '';
 const app = document.querySelector('#app');
 const pages = {
-  attendance: { label: 'Attendance', title: 'Daily attendance', description: 'Review the class register or start a camera scan.' },
+  attendance: { label: 'Overview', title: 'Overview', description: 'Daily activity across your classrooms.' },
   students: { label: 'Students', description: 'Manage student profiles, photos, and class enrollment.' },
   classes: { label: 'Classes', description: 'Create classes and manage their student rosters.' },
   cameras: { label: 'Live Cameras', description: 'Set up a camera and view its live feed.' },
+  staff: { label: 'Teachers', description: 'Manage teacher accounts and class assignments.' },
 };
 
 const storedToken = localStorage.getItem('signal_token') || '';
@@ -108,7 +109,11 @@ function signOut() {
 }
 
 function logo() {
-  return '<div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Classroom Signal</span></div>';
+  return '<div class="brand"><img class="brand-logo" src="/assets/classroom-signal-logo-hd.png" alt="Classroom Signal logo"><span>Classroom Signal</span></div>';
+}
+
+function poweredBy() {
+  return '<div class="powered-by" aria-label="Powered by TECHNULA"><span>POWERED BY</span><img src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></div>';
 }
 
 function attendanceOverview(enrolled, statuses) {
@@ -225,8 +230,16 @@ async function render(feedback = '') {
   const version = ++pageVersion;
   if (!token) return login();
 
+  let identity;
+  try { identity = await api('/auth/me'); } catch { return; }
+  if (version !== pageVersion) return;
+  if (identity.role === 'teacher_staff') return renderTeacher();
+
   const key = currentPage();
   const page = pages[key];
+  const overviewHeader = key === 'attendance'
+    ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">MONDAY, 1 DECEMBER</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button class="overview-date" type="button"><span>DEC 1, 2026</span><b aria-hidden="true">▣</b></button></header>`
+    : `<header class="page-title"><h1>${page.title || page.label}</h1><p>${page.description}</p></header>`;
   app.innerHTML = `<div class="layout" data-page="${key}">
     <header class="app-bar">
       ${logo()}
@@ -241,12 +254,26 @@ async function render(feedback = '') {
       </details>
     </header>
     <main class="workspace">
-      <header class="page-title"><h1>${page.title || page.label}</h1><p>${page.description}</p></header>
+      <div class="workspace-topbar">
+        <label class="global-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search students, classes, teachers…" aria-label="Search students, classes, and teachers"><kbd>⌘ K</kbd></label>
+        <div class="topbar-actions"><button type="button" class="notification-button" aria-label="Notifications"><img class="notification-logo" src="/assets/classroom-signal-logo-hd.png" alt=""><i></i></button><div class="topbar-profile"><span id="topbar-initials">AD</span><span><strong id="topbar-name">Administrator</strong><small>Administrator</small></span><b>⌄</b></div></div>
+      </div>
+      ${overviewHeader}
       <p id="page-feedback" class="notice" role="status">${escape(feedback)}</p>
       <div id="page-content" aria-busy="true"><p class="empty">Loading…</p></div>
     </main>
   </div>`;
   app.querySelector('#sign-out').addEventListener('click', signOut);
+  const globalSearch = app.querySelector('.global-search input');
+  globalSearch?.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    const query = globalSearch.value.trim().toLowerCase();
+    if (!query) return;
+    const destination = query.includes('teacher') || query.includes('staff') ? 'staff'
+      : query.includes('class') || query.includes('course') ? 'classes'
+        : query.includes('camera') || query.includes('room') ? 'cameras' : 'students';
+    location.hash = destination;
+  });
   const accountName = app.querySelector('#account-name');
   const accountInitials = app.querySelector('#account-initials');
   const accountMenu = app.querySelector('.account-menu');
@@ -259,10 +286,14 @@ async function render(feedback = '') {
     if (!accountName.isConnected) return;
     accountName.textContent = subject;
     accountInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
+    const topbarName = app.querySelector('#topbar-name');
+    const topbarInitials = app.querySelector('#topbar-initials');
+    if (topbarName) topbarName.textContent = subject;
+    if (topbarInitials) topbarInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
   }).catch(() => {});
   const content = app.querySelector('#page-content');
   try {
-    await { attendance, students, classes, cameras }[key](content, version);
+    await { attendance, students, classes, cameras, staff }[key](content, version);
   } catch (error) {
     if (version !== pageVersion) return;
     content.innerHTML = `<div class="panel"><p role="alert">${escape(error.message)}</p>
@@ -271,6 +302,121 @@ async function render(feedback = '') {
   } finally {
     content.removeAttribute('aria-busy');
   }
+}
+
+async function staff(container) {
+  const [teachers, groups] = await Promise.all([api('/staff'), list('/classes')]);
+  container.innerHTML = `<div class="staff-workspace"><section class="panel staff-create"><div class="section-heading"><div><span class="eyebrow">Access management</span><h2>Add teacher</h2></div><span class="badge online">Admin only</span></div><p>Invite a teacher with a secure temporary password, then assign only the classes they should manage.</p><form id="staff-form">
+    <label>Name<input name="display_name" required maxlength="200"></label>
+    <label>Username<input name="username" required minlength="3" pattern="[a-zA-Z0-9_.-]+"></label>
+    <label>Temporary password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+    <button class="primary" type="submit">Create teacher</button>${notice}</form></section>
+    <section class="panel staff-directory"><div class="section-heading"><div><span class="eyebrow">People & permissions</span><h2>Teacher accounts</h2></div><span class="badge">${teachers.length} account${teachers.length === 1 ? '' : 's'}</span></div><div id="staff-list"></div></section></div>`;
+  bindForm(container.querySelector('#staff-form'), async body => {
+    await api('/staff', { method: 'POST', body });
+    render('Teacher account created.');
+  });
+  const target = container.querySelector('#staff-list');
+  if (!teachers.length) { target.innerHTML = empty('No teacher accounts yet.'); return; }
+  for (const teacher of teachers) {
+    const section = document.createElement('section');
+    section.className = 'panel staff-card';
+    section.innerHTML = `<h3>${escape(teacher.display_name)} <small>(${escape(teacher.username)})</small></h3>
+      <p>${teacher.is_active ? 'Active' : 'Inactive'}</p><form class="assignment-form">
+      <fieldset><legend>Assigned classes</legend>${groups.map(group => `<label><input type="checkbox" name="class_id" value="${group.id}" ${teacher.class_ids.includes(group.id) ? 'checked' : ''}> ${escape(className(group))}</label>`).join('') || '<p>No classes yet.</p>'}</fieldset>
+      <button type="submit">Save assignments</button>${notice}</form>
+      <form class="password-form"><label>New password<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+      <button type="submit">Reset password</button>${notice}</form>
+      <button class="account-toggle" type="button">${teacher.is_active ? 'Deactivate' : 'Reactivate'}</button>`;
+    target.append(section);
+    const assignments = section.querySelector('.assignment-form');
+    assignments.addEventListener('submit', event => {
+      event.preventDefault();
+      busy(event.submitter, assignments, async () => {
+        const class_ids = new FormData(assignments).getAll('class_id').map(Number);
+        await api(`/staff/${teacher.id}/classes`, { method: 'PUT', body: { class_ids } });
+        message(assignments, 'Assignments saved.');
+      });
+    });
+    bindForm(section.querySelector('.password-form'), async body => {
+      await api(`/staff/${teacher.id}`, { method: 'PATCH', body });
+      message(section.querySelector('.password-form'), 'Password updated.');
+      section.querySelector('.password-form').reset();
+    });
+    section.querySelector('.account-toggle').addEventListener('click', async event => {
+      await busy(event.currentTarget, assignments, async () => {
+        await api(`/staff/${teacher.id}`, { method: 'PATCH', body: { is_active: !teacher.is_active } });
+        render('Teacher account updated.');
+      });
+    });
+  }
+}
+
+async function renderTeacher() {
+  app.innerHTML = `<div class="teacher-shell"><header class="teacher-bar">
+    ${logo()}<div class="teacher-context"><span class="eyebrow">Teacher workspace</span><strong>Attendance command center</strong></div>
+    <div class="teacher-bar-actions"><span class="live-pill"><i></i> Secure session</span><button id="teacher-sign-out" type="button" class="ghost-button">Sign out</button></div>
+  </header><main class="teacher-main"><header class="teacher-hero"><div><span class="eyebrow">Today’s register</span><h1>Make every student count.</h1><p>Review your assigned classes, record attendance, and keep a clear audit trail.</p></div><div class="hero-orbit" aria-hidden="true"><span>●</span><span>✓</span><span>+</span></div></header><div id="teacher-content" aria-busy="true">Loading…</div></main></div>`;
+  app.querySelector('#teacher-sign-out').addEventListener('click', signOut);
+  const content = app.querySelector('#teacher-content');
+  try {
+    const data = await api('/teacher/classes');
+    if (!content.isConnected) return;
+    if (!data.items.length) { content.innerHTML = empty('No classes are assigned yet. Contact your administrator.'); return; }
+    content.innerHTML = `<section class="teacher-toolbar">
+      <div class="teacher-welcome"><span class="avatar teacher-avatar">${escape(data.display_name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase())}</span><div><strong>Welcome back, ${escape(data.display_name)}</strong><small>${data.items.length} assigned class${data.items.length === 1 ? '' : 'es'} · changes are logged automatically</small></div></div>
+      <div class="teacher-filters"><label>Class<select id="teacher-class">${classOptions(data.items)}</select></label><label>Date<input id="teacher-day" type="date" required></label><button id="teacher-refresh" type="button" class="icon-button" title="Refresh register">↻</button></div>
+    </section><section class="teacher-summary" id="teacher-summary" aria-label="Attendance summary"></section><section class="panel teacher-register-panel" id="teacher-register"></section>`;
+    const group = content.querySelector('#teacher-class');
+    const day = content.querySelector('#teacher-day');
+    const register = content.querySelector('#teacher-register');
+    const summary = content.querySelector('#teacher-summary');
+    const refresh = content.querySelector('#teacher-refresh');
+    day.value = today();
+    let requestId = 0;
+    let currentStudents = [];
+    let dirty = false;
+    const statuses = { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late' };
+    const summaryCard = (key, label, count, tone) => `<article class="teacher-stat ${tone}"><span>${label}</span><strong>${count}</strong><small>${key === 'UNMARKED' ? 'Needs review' : 'Recorded today'}</small></article>`;
+    function renderSummary(students) {
+      const counts = students.reduce((result, student) => { result[student.mark || 'UNMARKED']++; return result; }, { PRESENT: 0, ABSENT: 0, LATE: 0, UNMARKED: 0 });
+      summary.innerHTML = summaryCard('TOTAL', 'Class roster', students.length, 'total') + summaryCard('PRESENT', 'Present', counts.PRESENT, 'present') + summaryCard('ABSENT', 'Absent', counts.ABSENT, 'absent') + summaryCard('LATE', 'Late', counts.LATE, 'late') + summaryCard('UNMARKED', 'Unmarked', counts.UNMARKED, 'unmarked');
+    }
+    function csv(students, classLabel, selectedDay) {
+      const rows = [['Date', 'Class', 'Student ID', 'Student', 'Status'], ...students.map(student => [selectedDay, classLabel, student.student_number, student.name, statuses[student.mark] || 'Unmarked'])];
+      const body = rows.map(row => row.map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n');
+      const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob(['\uFEFF', body], { type: 'text/csv' })); link.download = `attendance-${group.value}-${selectedDay}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 500);
+    }
+    function setAll(value) {
+      register.querySelectorAll('select[data-can-mark="true"]').forEach(select => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    }
+    const beforeUnload = event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', beforeUnload);
+    disposePage = () => window.removeEventListener('beforeunload', beforeUnload);
+    async function load() {
+      const current = ++requestId;
+      const classId = group.value, selectedDay = day.value;
+      if (!selectedDay) return;
+      dirty = false; register.innerHTML = '<div class="teacher-loading"><span class="spinner"></span><p>Loading register…</p></div>';
+      try {
+        const result = await api(`/teacher/classes/${classId}/attendance/${selectedDay}`);
+        if (current !== requestId || !register.isConnected) return;
+        currentStudents = result.students; renderSummary(currentStudents);
+        register.innerHTML = `<div class="register-title"><div><span class="eyebrow">${escape(group.selectedOptions[0]?.textContent || 'Class register')}</span><h2>Attendance register</h2></div><div class="register-tools"><button type="button" id="teacher-export">Export CSV</button><button type="button" id="teacher-all-present">Mark all present</button><button type="button" id="teacher-all-absent">Mark all absent</button></div></div><div class="teacher-search-row"><label class="teacher-search">Search roster<input type="search" id="teacher-search" placeholder="Name or student ID"></label><span class="register-date">${escape(selectedDay)} <b>·</b> manual register</span></div><form id="teacher-marks"><div class="teacher-table-head"><span>Student</span><span>Attendance status</span></div><ul class="teacher-roster">${result.students.map(student => `<li data-student-row data-search="${escape(`${student.name} ${student.student_number}`.toLowerCase())}"><div class="teacher-student"><span class="avatar">${escape(student.name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase())}</span><span><strong>${escape(student.name)}</strong><small>${escape(student.student_number)}${student.can_mark ? '' : ' · not enrolled'}</small></span></div><select name="${student.id}" data-can-mark="${student.can_mark}" ${student.can_mark ? '' : 'disabled'}><option value="">Unmarked</option>${Object.entries(statuses).map(([value, label]) => `<option value="${value}" ${student.mark === value ? 'selected' : ''}>${label}</option>`).join('')}</select></li>`).join('') || '<li class="empty">No students enrolled.</li>'}</ul><div class="teacher-savebar"><span data-teacher-status>${notice}</span><button class="primary" type="submit" disabled>Save changes</button></div></form>`;
+        const form = register.querySelector('#teacher-marks'); const submit = form.querySelector('[type=submit]'); const initial = Object.fromEntries(result.students.map(student => [student.id, student.mark || '']));
+        const updateState = () => { const values = Object.fromEntries(new FormData(form)); dirty = Object.entries(values).some(([id, value]) => value !== initial[id]); submit.disabled = !dirty; renderSummary(result.students.map(student => ({ ...student, mark: values[student.id] || '' }))); };
+        form.addEventListener('change', updateState);
+        register.querySelector('#teacher-search').addEventListener('input', event => { const query = event.target.value.trim().toLowerCase(); register.querySelectorAll('[data-student-row]').forEach(row => { row.hidden = query && !row.dataset.search.includes(query); }); });
+        register.querySelector('#teacher-all-present').onclick = () => setAll('PRESENT'); register.querySelector('#teacher-all-absent').onclick = () => setAll('ABSENT'); register.querySelector('#teacher-export').onclick = () => csv(currentStudents, group.selectedOptions[0]?.textContent || '', selectedDay);
+        bindForm(form, async body => { const marks = Object.fromEntries(Object.entries(body).filter(([id, value]) => value && value !== initial[id])); if (!Object.keys(marks).length) return; await api(`/teacher/classes/${classId}/attendance/${selectedDay}`, { method: 'PUT', body: { marks } }); Object.assign(initial, marks); dirty = false; updateState(); message(form, 'Attendance saved and audit logged.'); });
+      } catch (error) { if (current === requestId) register.textContent = error.message; }
+    }
+    group.addEventListener('change', load);
+    day.addEventListener('change', load);
+    refresh.addEventListener('click', async () => { refresh.disabled = true; try { await load(); } finally { refresh.disabled = false; } });
+    await load();
+  } catch (error) { if (content.isConnected) content.textContent = error.message; }
+  finally { content.removeAttribute('aria-busy'); }
 }
 
 async function students(container) {
@@ -297,7 +443,10 @@ async function students(container) {
         <summary>Deleted students (${deleted.length})</summary>
         <ul class="rows">${deleted.map(student => `<li>
           <span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small></span>
-          <button type="button" data-restore="${student.id}">Restore</button>
+          <div class="actions">
+            <button type="button" data-restore="${student.id}">Restore</button>
+            <button type="button" class="danger-button" data-permanent-delete="${student.id}">Permanently delete</button>
+          </div>
         </li>`).join('')}</ul>
       </details>` : ''}
     </section>
@@ -331,6 +480,17 @@ async function students(container) {
       <button type="submit" class="danger-button">Delete student</button>
     </div>${notice}</form>
   </dialog>`;
+  container.insertAdjacentHTML('beforeend', `<dialog id="permanent-delete-student-dialog">
+    <h2>Permanently delete student?</h2>
+    <p data-permanent-delete-warning>This action cannot be undone. The student profile, face data, enrollment, and saved attendance history will be permanently removed.</p>
+    <form>
+      <label>Type the student ID to confirm<input name="confirm_student_number" required autocomplete="off"></label>
+      <div class="actions">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="danger-button" data-permanent-confirm disabled>Permanently delete</button>
+      </div>${notice}
+    </form>
+  </dialog>`);
   const editor = container.querySelector('#student-editor');
   const form = editor.querySelector('form');
   const submit = form.querySelector('[type=submit]');
@@ -340,6 +500,11 @@ async function students(container) {
   const preview = form.querySelector('#student-photo-preview');
   const management = editor.querySelector('#student-management');
   const deleteDialog = container.querySelector('#delete-student-dialog');
+  const permanentDeleteDialog = container.querySelector('#permanent-delete-student-dialog');
+  const permanentDeleteForm = permanentDeleteDialog.querySelector('form');
+  const permanentDeleteInput = permanentDeleteForm.elements.namedItem('confirm_student_number');
+  const permanentDeleteButton = permanentDeleteForm.querySelector('[data-permanent-confirm]');
+  let permanentDeleteTarget;
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
@@ -458,6 +623,28 @@ async function students(container) {
     await api(`/students/${editing}`, { method: 'DELETE' });
     deleteDialog.close();
     if (container.isConnected) await render('Student deleted. Saved attendance was kept.');
+  });
+  permanentDeleteDialog.querySelector('[data-close]').addEventListener('click', () => permanentDeleteDialog.close());
+  permanentDeleteInput.addEventListener('input', () => {
+    permanentDeleteButton.disabled = permanentDeleteInput.value !== permanentDeleteTarget?.student_number;
+  });
+  for (const button of container.querySelectorAll('[data-permanent-delete]')) {
+    button.addEventListener('click', () => {
+      permanentDeleteTarget = deleted.find(student => student.id === Number(button.dataset.permanentDelete));
+      permanentDeleteInput.value = '';
+      permanentDeleteButton.disabled = true;
+      message(permanentDeleteDialog, '');
+      permanentDeleteDialog.showModal();
+      permanentDeleteInput.focus();
+    });
+  }
+  bindForm(permanentDeleteForm, async values => {
+    if (values.confirm_student_number !== permanentDeleteTarget?.student_number) {
+      throw new Error('Enter the exact student ID to confirm permanent deletion.');
+    }
+    await api(`/students/${permanentDeleteTarget.id}/permanent`, { method: 'DELETE' });
+    permanentDeleteDialog.close();
+    if (container.isConnected) await render('Student and saved attendance history permanently deleted.');
   });
   photo.addEventListener('change', async () => {
     const version = ++photoPreviewVersion;
@@ -624,21 +811,19 @@ async function attendance(container) {
     const starter = directory.total ? 'Create a class and enroll students to start marking attendance.'
       : 'Add a student, then create a class and enroll them to start taking attendance.';
     container.innerHTML = `
-      <div class="overview setup-overview">
-        <a class="metric" href="#students"><span>Students</span><strong>${directory.total}</strong></a>
-        <a class="metric" href="#classes"><span>Classes</span><strong>0</strong></a>
-      </div>
+      <section class="signal-hero"><div class="signal-copy"><span class="system-live"><i></i> SYSTEM LIVE</span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#${directory.total ? 'classes' : 'students'}">${directory.total ? 'Create your first class' : 'Add your first student'} <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual" aria-label="Attendance system is ready"><div class="signal-ring signal-ring-ready"><strong>—<small> %</small></strong><span>READY TO START</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption"><i></i> Workspace awaiting setup</small></div></section>
+      <div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>00</strong><small>create your first class</small></article><article><span>Register status</span><strong>Setup</strong><small>complete the workspace setup</small></article></div>
       <section class="panel setup-panel"><h2>Set up your register</h2><p>${starter}</p>
         <div class="actions">
           <a class="button primary" href="#${directory.total ? 'classes' : 'students'}">${directory.total ? 'Create a class' : 'Add a student'}</a>
           ${directory.total ? '' : '<a class="button" href="#classes">Go to Classes</a>'}
         </div>
-      </section>`;
+      </section>${poweredBy()}`;
     return;
   }
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
-  container.innerHTML = `<div class="attendance-workspace">
+  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live"><i></i> SYSTEM LIVE</span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">Start smart attendance <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual" aria-label="Attendance system signal strength"><div class="signal-ring"><strong>92<small>%</small></strong><span>SIGNAL STRENGTH</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption"><i></i> ${groups.length} room${groups.length === 1 ? '' : 's'} transmitting</small></div></section><div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>${String(groups.length).padStart(2, '0')}</strong><small>available today</small></article><article><span>Register status</span><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
         <label>Class<select id="attendance-class">${classOptions(groups, true)}</select></label>
@@ -651,7 +836,11 @@ async function attendance(container) {
       <section class="panel" id="register" aria-label="Class register"></section>
       <section id="automatic-controls" class="panel automatic-controls" hidden>
         <div class="section-heading"><h2>Camera attendance</h2><span id="automatic-badge" class="badge" hidden></span></div>
-        <div class="camera-visual" aria-hidden="true"><span class="camera-lens"></span><span id="attendance-camera-name"></span></div>
+        <div class="camera-visual">
+          <img id="attendance-camera-preview" alt="" hidden>
+          <span class="camera-lens" aria-hidden="true"></span>
+          <span id="attendance-camera-name"></span>
+        </div>
         <p id="automatic-status" role="status"></p>
         <label><span class="camera-select-label">Camera <span id="attendance-camera-health" class="badge" hidden></span></span>
           <select id="attendance-camera"></select></label>
@@ -662,7 +851,7 @@ async function attendance(container) {
         ${notice}
       </section>
     </div>
-  </div>`;
+  </div>${poweredBy()}`;
   const group = container.querySelector('#attendance-class');
   const day = container.querySelector('#attendance-day');
   const register = container.querySelector('#register');
@@ -673,6 +862,8 @@ async function attendance(container) {
   const autoCamera = automatic.querySelector('#attendance-camera');
   const autoCameraName = automatic.querySelector('#attendance-camera-name');
   const autoCameraHealth = automatic.querySelector('#attendance-camera-health');
+  const autoCameraPreview = automatic.querySelector('#attendance-camera-preview');
+  const autoCameraVisual = automatic.querySelector('.camera-visual');
   const autoButton = automatic.querySelector('#automatic-toggle');
   group.value = selection.classId;
   day.value = selection.day;
@@ -684,9 +875,61 @@ async function attendance(container) {
   let autoBusy = false;
   let autoRefresh = 0;
   let healthRefresh = 0;
+  let previewController;
+  let previewTimer;
+  let previewUrl;
+  let previewCameraId = '';
 
   function automaticPath() {
     return `/classes/${group.value}/attendance/${day.value}/automatic`;
+  }
+
+  function stopCameraPreview() {
+    if (previewController) previewController.abort();
+    clearTimeout(previewTimer);
+    previewController = undefined;
+    previewTimer = undefined;
+    previewCameraId = '';
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = undefined;
+    autoCameraPreview.removeAttribute('src');
+    autoCameraPreview.hidden = true;
+    autoCameraVisual.classList.remove('has-frame');
+  }
+
+  function startCameraPreview(id) {
+    if (previewCameraId === id && previewController && !previewController.signal.aborted) return;
+    stopCameraPreview();
+    previewCameraId = id;
+    const controller = new AbortController();
+    previewController = controller;
+
+    async function poll() {
+      try {
+        const frame = await api(`/camera-setup/${id}/preview`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (frame) {
+          const nextUrl = URL.createObjectURL(frame);
+          autoCameraPreview.src = nextUrl;
+          autoCameraPreview.alt = `Live preview from ${autoCamera.selectedOptions[0]?.textContent || 'selected camera'}`;
+          autoCameraPreview.hidden = false;
+          autoCameraVisual.classList.add('has-frame');
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          previewUrl = nextUrl;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = undefined;
+        autoCameraPreview.removeAttribute('src');
+        autoCameraPreview.hidden = true;
+        autoCameraVisual.classList.remove('has-frame');
+      } finally {
+        if (!controller.signal.aborted) previewTimer = setTimeout(poll, 700);
+      }
+    }
+
+    poll();
   }
 
   async function showCameraHealth() {
@@ -694,7 +937,11 @@ async function attendance(container) {
     const version = ++healthRefresh;
     autoCameraName.textContent = autoCamera.selectedOptions[0]?.textContent || 'Camera';
     autoCameraHealth.hidden = !id;
-    if (!id) return;
+    if (!id) {
+      stopCameraPreview();
+      return;
+    }
+    if (previewCameraId && previewCameraId !== id) stopCameraPreview();
     if (autoCameraHealth.dataset.cameraId !== id) {
       autoCameraHealth.dataset.cameraId = id;
       autoCameraHealth.textContent = 'Checking';
@@ -705,10 +952,13 @@ async function attendance(container) {
       if (version !== healthRefresh || !automatic.isConnected) return;
       autoCameraHealth.textContent = health.connected ? 'Online' : 'Offline';
       autoCameraHealth.classList.toggle('online', Boolean(health.connected));
+      if (health.connected) startCameraPreview(id);
+      else stopCameraPreview();
     } catch {
       if (version !== healthRefresh || !automatic.isConnected) return;
       autoCameraHealth.textContent = 'Unavailable';
       autoCameraHealth.classList.remove('online');
+      stopCameraPreview();
     }
   }
   autoCamera.addEventListener('change', showCameraHealth);
@@ -902,7 +1152,10 @@ async function attendance(container) {
   await syncAutomatic();
   if (!container.isConnected) return;
   const interval = setInterval(syncAutomatic, 2000);
-  disposePage = () => clearInterval(interval);
+  disposePage = () => {
+    clearInterval(interval);
+    stopCameraPreview();
+  };
 }
 
 async function cameras(container, version) {
@@ -1014,6 +1267,7 @@ async function cameras(container, version) {
       try {
         const frame = await api(`/camera-setup/${id}/preview`, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        if (!frame) return;
         const oldUrl = frameUrl;
         frameUrl = URL.createObjectURL(frame);
         image.src = frameUrl;

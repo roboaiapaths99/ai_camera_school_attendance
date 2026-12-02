@@ -8,7 +8,6 @@ WORKDIR /app
 # Install system dependencies (including OpenCV requirements)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
-    postgresql-client \
     libsm6 \
     libxext6 \
     libxrender-dev \

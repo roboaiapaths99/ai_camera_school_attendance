@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -25,8 +25,9 @@ from app.config import get_settings
 from app.database import get_database
 from app.face_recognition import EmbeddingCipher, LocalFaceModel, get_local_face_model
 from app.models.models import (
-    AttendanceEventRecord, AttendanceSessionRecord, AuditLog, Camera, CameraHealthEvent,
-    CameraStream, Class, Classroom, Student, StudentPhoto, StudentFaceEmbedding, Enrollment, AttendanceRecord,
+    AttendanceAuditRecord, AttendanceEventRecord, AttendanceSessionRecord, AttendanceRecord,
+    AuditLog, Camera, CameraHealthEvent, CameraStream, Class, Classroom, Student, StudentPhoto,
+    StudentFaceEmbedding, Enrollment, RecognitionEvent,
     School, Campus, Building,
 )
 from app.redis_client import get_redis
@@ -252,11 +253,8 @@ async def update_student_profile(
     portrait = await _read_student_photo(photo)
     template = await _prepare_face_template(portrait, consent_confirmed)
     if restore_deleted:
-        activated = await db.scalar(update(Student).where(
-            Student.id == student_id, Student.is_active.is_(False),
-        ).values(is_active=True).returning(Student.id))
-        if activated is None:
-            raise HTTPException(status_code=409, detail="This student is already active. Reload the directory.")
+        student.is_active = True
+        db.add(student)
     student.first_name = first_name
     student.last_name = last_name
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgres_insert
@@ -351,6 +349,32 @@ async def delete_student(
             await db.execute(delete(model).where(model.student_id == student_id))
         await _audit(db, user, "delete", "student", student_id, {"attendance_history_retained": True})
         await db.commit()
+
+
+@router.delete("/students/{student_id}/permanent", status_code=204)
+async def permanently_delete_student(
+    student_id: int, user: AuthenticatedUser = Depends(require_administrator),
+    db: AsyncSession = Depends(db_session),
+):
+    student = await db.get(Student, student_id)
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student not found.")
+    if student.is_active:
+        raise HTTPException(status_code=409, detail="Delete the student first before permanently removing the record.")
+
+    event_ids = (await db.scalars(
+        select(AttendanceEventRecord.id).where(AttendanceEventRecord.student_id == student_id)
+    )).all()
+    if event_ids:
+        await db.execute(delete(AttendanceAuditRecord).where(AttendanceAuditRecord.event_id.in_(event_ids)))
+    for model in (
+        AttendanceEventRecord, AttendanceRecord, RecognitionEvent, Enrollment,
+        StudentPhoto, StudentFaceEmbedding,
+    ):
+        await db.execute(delete(model).where(model.student_id == student_id))
+    await db.delete(student)
+    await _audit(db, user, "permanent_delete", "student", student_id, {"attendance_history_deleted": True})
+    await db.commit()
 
 
 @router.post("/enrollments", dependencies=[Depends(require_administrator)])
@@ -663,8 +687,7 @@ async def system_health():
     service_statuses = [database["status"], redis["status"]]
     overall = "healthy" if all(status == "healthy" for status in service_statuses) else "degraded"
 
-    database_url = settings.database.effective_async_url(settings.environment)
-    database_backend = "sqlite" if database_url.startswith("sqlite") else "postgresql"
+    database_backend = "mongodb"
 
     return {
         "status": overall,
@@ -678,8 +701,8 @@ async def system_health():
             "database": {
                 **database,
                 "backend": database_backend,
-                "configured_host": settings.database.host if database_backend == "postgresql" else None,
-                "configured_port": settings.database.port if database_backend == "postgresql" else None,
+                "configured_host": settings.database.host,
+                "configured_port": settings.database.port,
             },
             "redis": {
                 **redis,

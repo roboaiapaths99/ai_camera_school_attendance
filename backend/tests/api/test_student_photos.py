@@ -1,12 +1,15 @@
+from datetime import date
 from io import BytesIO
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
+from sqlalchemy import select
 
 from app.api.v1.production_api import db_session
 from app.auth import issue_token
 from app.main import create_app
+from app.models.models import AttendanceRecord, Enrollment
 
 
 def make_photo(color, size=(800, 600), *, jpeg=False):
@@ -72,3 +75,40 @@ async def test_profile_api_resizes_large_original_without_browser_help(async_db_
         with Image.open(BytesIO(saved.content)) as portrait:
             assert portrait.size == (320, 512)
             assert not portrait.getexif()
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_requires_soft_delete_and_removes_student(async_db_session):
+    app = create_app()
+    app.dependency_overrides[db_session] = lambda: async_db_session
+    headers = {"Authorization": f"Bearer {issue_token('test-admin', 'admin')}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/v1", headers=headers) as client:
+        student = (await client.post("students", json={
+            "student_number": "PURGE-1", "first_name": "Test", "last_name": "Student",
+        })).raise_for_status().json()
+        student_id = student["id"]
+        class_id = (await client.post("classes", json={
+            "name": "Permanent delete test", "section": "A",
+        })).raise_for_status().json()["id"]
+        (await client.post("enrollments", json={
+            "student_id": student_id, "class_id": class_id,
+        })).raise_for_status()
+        attendance_path = f"classes/{class_id}/attendance/{date.today()}"
+        (await client.put(attendance_path, json={
+            "marks": {student_id: "PRESENT"},
+        })).raise_for_status()
+
+        assert (await client.delete(f"students/{student_id}/permanent")).status_code == 409
+        assert (await client.delete(f"students/{student_id}")).status_code == 204
+        assert len((await async_db_session.scalars(
+            select(AttendanceRecord).where(AttendanceRecord.student_id == student_id)
+        )).all()) == 1
+        assert (await client.delete(f"students/{student_id}/permanent")).status_code == 204
+        assert (await client.get(f"students/{student_id}")).status_code == 404
+        assert (await client.get("students")).json()["total"] == 0
+        assert not (await async_db_session.scalars(
+            select(AttendanceRecord).where(AttendanceRecord.student_id == student_id)
+        )).all()
+        assert not (await async_db_session.scalars(
+            select(Enrollment).where(Enrollment.student_id == student_id)
+        )).all()

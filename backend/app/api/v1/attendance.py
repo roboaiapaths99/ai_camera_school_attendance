@@ -4,12 +4,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 
 from app.attendance import AttendanceEngine, AttendanceObservation, AttendanceState
+from app.auth import require_administrator
 
-router = APIRouter(prefix="/attendance", tags=["attendance"])
+router = APIRouter(prefix="/attendance", tags=["attendance"], dependencies=[Depends(require_administrator)])
 engine = AttendanceEngine()
 
 
