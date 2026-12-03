@@ -720,7 +720,9 @@ body {
    ========================================================================== */
 :root {
   color-scheme: light;
-  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   --ui-ink: #1c1b35;
   --ui-muted: #73738b;
   --ui-purple: #6846f5;
@@ -737,7 +739,26 @@ body {
   min-height: 100vh;
   background: var(--ui-lilac);
   color: var(--ui-ink);
-  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3,
+.page-title h1,
+.signal-copy h2,
+.overview-strip strong,
+.signal-ring strong,
+.teacher-hero h1 {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.student-table-id,
+.hud-pill,
+.overview-eyebrow {
+  font-family: var(--font-mono);
 }
 
 button, .button, input, select, textarea {
@@ -1183,9 +1204,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 /* Cards & Panels */
 .panel, .staff-create, .staff-list, .teacher-toolbar, .teacher-register-panel {
   border: 1px solid var(--ui-border);
-  border-radius: .75rem;
-  background: var(--ui-card);
-  box-shadow: var(--ui-shadow);
+  border-radius: .8rem;
+  background: linear-gradient(180deg, #ffffff 0%, #fcfbff 100%);
+  box-shadow: 0 10px 28px rgba(47, 38, 104, .055), inset 0 1px 0 rgba(255, 255, 255, .9);
 }
 
 .panel {
@@ -1193,7 +1214,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 
 .panel:hover {
-  border-color: #d6d0ea;
+  border-color: #d0c8ea;
+  box-shadow: 0 14px 34px rgba(47, 38, 104, .085);
 }
 
 .section-heading {
@@ -1411,19 +1433,23 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   gap: .35rem;
   min-height: 108px;
   padding: 1.1rem 1.25rem;
-  border: 1px solid var(--ui-border);
+  border: 1px solid #e4dff4;
   border-left: 4px solid var(--ui-purple);
-  border-radius: .75rem;
-  background: #fff;
+  border-radius: .8rem;
+  background: linear-gradient(135deg, #ffffff 0%, #f6f3ff 100%);
   box-shadow: var(--ui-shadow);
 }
 
 .overview-strip article:nth-child(2) {
-  border-left-color: #659c7f;
+  border-color: #dcebe3;
+  border-left: 4px solid #599676;
+  background: linear-gradient(135deg, #ffffff 0%, #f1faf5 100%);
 }
 
 .overview-strip article:nth-child(3) {
-  border-left-color: #d98b5d;
+  border-color: #f0e2d6;
+  border-left: 4px solid #d98b5d;
+  background: linear-gradient(135deg, #ffffff 0%, #fff7f1 100%);
 }
 
 .kpi-head {
@@ -2246,16 +2272,34 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 
 [data-theme="dark"] .panel,
-[data-theme="dark"] .overview-strip article,
 [data-theme="dark"] .metric,
 [data-theme="dark"] .staff-card,
 [data-theme="dark"] .overview-date,
 [data-theme="dark"] .system-health-dialog,
 [data-theme="dark"] .command-dialog,
 [data-theme="dark"] .drawer-panel {
-  background: var(--ui-card);
+  background: linear-gradient(180deg, #19172d 0%, #151325 100%);
   border-color: var(--ui-border);
   color: var(--ui-ink);
+}
+
+[data-theme="dark"] .overview-strip article {
+  background: linear-gradient(135deg, #1b1831 0%, #211c3d 100%);
+  border-color: #2f2952;
+  border-left-color: #7d5ae3;
+  color: var(--ui-ink);
+}
+
+[data-theme="dark"] .overview-strip article:nth-child(2) {
+  background: linear-gradient(135deg, #172125 0%, #1a2a27 100%);
+  border-color: #253b36;
+  border-left-color: #599676;
+}
+
+[data-theme="dark"] .overview-strip article:nth-child(3) {
+  background: linear-gradient(135deg, #211b20 0%, #2b201e 100%);
+  border-color: #3e2e2b;
+  border-left-color: #d98b5d;
 }
 
 [data-theme="dark"] .class-card,

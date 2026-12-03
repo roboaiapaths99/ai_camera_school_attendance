@@ -312,7 +312,7 @@ async function render(feedback = '') {
   const overviewDate = dateLabels(selection.day || today());
   const overviewHeader = key === 'attendance'
     ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">${overviewDate.weekday}, ${overviewDate.long}</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button id="overview-date-button" class="overview-date" type="button" aria-label="Choose attendance date"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>${overviewDate.short}</span></button></header>`
-    : `<header class="page-title"><div><h1>${page.title || page.label}</h1><p>${page.description}</p></div>${key === 'students' ? '<button type="button" class="primary" id="header-add-student">+ Add student</button>' : ''}</header>`;
+    : `<header class="page-title"><div><h1>${page.title || page.label}</h1><p>${page.description}</p></div>${key === 'students' ? '<div class="actions"><button type="button" id="header-import-csv">Import CSV</button><button type="button" class="primary" id="header-add-student">+ Add student</button></div>' : ''}</header>`;
   app.innerHTML = `<div class="layout" data-page="${key}">
     <header class="app-bar">
       ${logo()}
@@ -349,6 +349,10 @@ async function render(feedback = '') {
     <div class="system-health-heading"><h2 id="system-health-title">System health</h2><button type="button" data-close-health>Close</button></div>
     <div id="system-health-results" role="status" aria-live="polite"><p class="empty">Open this panel to check services.</p></div>
   </dialog>
+  <dialog id="alerts-dialog" class="system-health-dialog" aria-labelledby="alerts-title">
+    <div class="system-health-heading"><h2 id="alerts-title">Workspace alerts</h2><button type="button" data-close-alerts>Close</button></div>
+    <div id="alerts-results" role="status" aria-live="polite"><p class="empty">Checking workspace alerts…</p></div>
+  </dialog>
   <dialog id="command-palette" class="command-dialog" aria-label="Command palette">
     <div class="command-search-row">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -382,8 +386,25 @@ async function render(feedback = '') {
       healthResults.innerHTML = `<p role="alert">${escape(error.message)}</p>`;
     }
   };
-  app.querySelectorAll('#system-health-button, #system-health-button-top, #notifications-button-top')
+  app.querySelectorAll('#system-health-button, #system-health-button-top')
     .forEach(button => button.addEventListener('click', openSystemHealth));
+  const alertsDialog = app.querySelector('#alerts-dialog');
+  const alertsResults = alertsDialog?.querySelector('#alerts-results');
+  alertsDialog?.querySelector('[data-close-alerts]')?.addEventListener('click', () => alertsDialog.close());
+  app.querySelector('#notifications-button-top')?.addEventListener('click', async () => {
+    alertsDialog.showModal();
+    alertsResults.innerHTML = '<p class="empty">Checking workspace alerts…</p>';
+    try {
+      const summary = await api(`/metrics/overview-summary?days=7&day=${today()}`);
+      const items = summary.alerts || [];
+      alertsResults.innerHTML = items.length
+        ? `<ul class="system-health-items">${items.map(item => `<li><strong>${escape(item.title)}</strong><a href="#${escape(item.target)}" data-alert-jump>Open</a></li>`).join('')}</ul>`
+        : '<p class="empty">All caught up! No pending workspace alerts.</p>';
+      alertsResults.querySelectorAll('[data-alert-jump]').forEach(link => link.addEventListener('click', () => alertsDialog.close()));
+    } catch (error) {
+      alertsResults.innerHTML = `<p role="alert">${escape(error.message)}</p>`;
+    }
+  });
   app.querySelector('#theme-toggle-button')?.addEventListener('click', () => {
     const isDark = document.documentElement.dataset.theme === 'dark';
     if (isDark) delete document.documentElement.dataset.theme;
@@ -583,9 +604,16 @@ async function staff(container) {
 async function renderTeacher() {
   app.innerHTML = `<div class="teacher-shell"><header class="teacher-bar">
     ${logo()}<div class="teacher-context"><span class="eyebrow">Teacher workspace</span><strong>Attendance command center</strong></div>
-    <div class="teacher-bar-actions"><span class="live-pill"><i></i> Secure session</span><button id="teacher-sign-out" type="button" class="ghost-button">Sign out</button></div>
-  </header><main class="teacher-main"><header class="teacher-hero"><div><span class="eyebrow">Today’s register</span><h1>Make every student count.</h1><p>Review your assigned classes, record attendance, and keep a clear audit trail.</p></div><div class="hero-orbit" aria-hidden="true"><span>●</span><span>✓</span><span>+</span></div></header><div id="teacher-content" aria-busy="true">Loading…</div></main></div>`;
+    <div class="teacher-bar-actions"><button type="button" id="teacher-theme-toggle" class="top-icon-button" aria-label="Toggle theme" title="Toggle theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button><span class="live-pill"><i></i> Secure session</span><button id="teacher-sign-out" type="button" class="ghost-button">Sign out</button></div>
+  </header><main class="teacher-main"><header class="teacher-hero"><div><span class="eyebrow">Today’s register</span><h1>Make every student count.</h1><p>Review your assigned classes, record attendance, and keep a clear audit trail.</p></div><div class="hero-orbit" aria-hidden="true"><span>●</span><span>✓</span><span>+</span></div></header><div id="teacher-content" aria-busy="true">${skeletonHTML()}</div></main></div>`;
   app.querySelector('#teacher-sign-out').addEventListener('click', signOut);
+  app.querySelector('#teacher-theme-toggle')?.addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    if (isDark) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = 'dark';
+    localStorage.setItem('technula_theme', isDark ? 'light' : 'dark');
+    toast(`Switched to ${isDark ? 'light' : 'dark'} theme`);
+  });
   const content = app.querySelector('#teacher-content');
   try {
     const data = await api('/teacher/classes');
@@ -784,7 +812,16 @@ async function students(container) {
       <button type="submit" class="danger-button">Delete student</button>
     </div>${notice}</form>
   </dialog>`;
-  container.insertAdjacentHTML('beforeend', `<dialog id="permanent-delete-student-dialog">
+  container.insertAdjacentHTML('beforeend', `<dialog id="csv-import-dialog" class="system-health-dialog" aria-labelledby="csv-import-title">
+    <div class="system-health-heading"><h2 id="csv-import-title">Bulk import students (CSV)</h2><button type="button" data-close-csv>Close</button></div>
+    <p class="muted" style="margin:.6rem 0;">Paste rows as <code>student_number,first_name,last_name</code> (one per line) or upload a CSV file.</p>
+    <form id="csv-import-form">
+      <label>CSV file <span class="optional">optional</span><input type="file" id="csv-file-input" accept=".csv,text/csv"></label>
+      <label>Student rows<textarea id="csv-text-input" rows="5" placeholder="IND-201,Aarav,Gupta&#10;IND-202,Saanvi,Kapoor" required style="padding:.6rem;width:100%;"></textarea></label>
+      <div class="actions"><button type="submit" class="primary">Import students</button>${notice}</div>
+    </form>
+  </dialog>
+  <dialog id="permanent-delete-student-dialog">
     <h2>Permanently delete student?</h2>
     <p data-permanent-delete-warning>This action cannot be undone. The student profile, face data, enrollment, and saved attendance history will be permanently removed.</p>
     <form>
@@ -907,10 +944,48 @@ async function students(container) {
     if (!management.hidden) loadManagement(student);
   }
   app.querySelector('#header-add-student')?.addEventListener('click', () => edit());
+  const csvDialog = container.querySelector('#csv-import-dialog');
+  const csvText = container.querySelector('#csv-text-input');
+  const csvFile = container.querySelector('#csv-file-input');
+  csvDialog?.querySelector('[data-close-csv]')?.addEventListener('click', () => csvDialog.close());
+  app.querySelector('#header-import-csv')?.addEventListener('click', () => {
+    if (csvText) csvText.value = '';
+    csvDialog?.showModal();
+  });
+  csvFile?.addEventListener('change', async () => {
+    const f = csvFile.files?.[0];
+    if (f && csvText) csvText.value = await f.text();
+  });
+  const csvForm = container.querySelector('#csv-import-form');
+  if (csvForm) bindForm(csvForm, async () => {
+    const lines = (csvText?.value || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    let created = 0;
+    for (const line of lines) {
+      const parts = line.split(',').map(p => p.trim());
+      if (parts.length < 3 || parts[0].toLowerCase() === 'student_number') continue;
+      await api('/students', { method: 'POST', body: { student_number: parts[0], first_name: parts[1], last_name: parts[2] } });
+      created++;
+    }
+    csvDialog?.close();
+    if (container.isConnected) await render(`Imported ${created} student${created === 1 ? '' : 's'}.`);
+  });
   async function loadManagement(student, feedback = '') {
-    management.innerHTML = `<div class="section-heading"><h2>Class placement</h2></div>
+    management.innerHTML = `<div class="section-heading"><h2>Attendance summary</h2></div>
+      <div id="student-att-summary" style="margin:.6rem 0 1rem;"><p class="empty">Loading attendance stats…</p></div>
+      <div class="section-heading"><h2>Class placement</h2></div>
       <div id="student-placement"><p class="empty">Loading classes…</p></div>
       <div class="management-danger"><button type="button" class="danger-button" data-delete>Delete student</button></div>`;
+    api(`/metrics/student/${student.id}/attendance-summary`).then(stat => {
+      const target = management.querySelector('#student-att-summary');
+      if (!target || !target.isConnected) return;
+      target.innerHTML = stat.total
+        ? `<div class="overview-strip" style="margin-bottom:.5rem;">
+            <article style="min-height:0;padding:.65rem .8rem;"><span>Rate</span><strong style="font-size:1.35rem;">${stat.rate}%</strong></article>
+            <article style="min-height:0;padding:.65rem .8rem;"><span>Present</span><strong style="font-size:1.35rem;">${stat.present + stat.late}</strong></article>
+            <article style="min-height:0;padding:.65rem .8rem;"><span>Absent</span><strong style="font-size:1.35rem;">${stat.absent}</strong></article>
+          </div>`
+        : '<p class="muted" style="margin:0;">No attendance marks recorded yet.</p>';
+    }).catch(() => {});
     management.querySelector('[data-delete]').onclick = () => {
       message(deleteDialog, '');
       deleteDialog.showModal();
@@ -1208,19 +1283,6 @@ async function attendance(container) {
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
   container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="52"/><circle class="ring-progress" id="dashboard-health-arc" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="326.73"/></svg><strong id="dashboard-health-symbol">…</strong><span>Signal strength</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Attendance rate</span></div><strong id="overview-rate-kpi">92%</strong><small>active classroom average</small></article></div>
-    <div class="overview-analytics">
-      <section class="panel"><div class="section-heading"><div><h2>Attendance trend</h2><small class="muted">Daily attendance across classrooms</small></div><select id="trend-range" style="width: auto;"><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
-        <div class="trend-chart-wrap" id="trend-chart-wrap"></div>
-        <div class="trend-legend"><span><b style="color:#6846f5;">—</b> Attendance rate</span><span><b>--</b> 90% target</span></div>
-      </section>
-      <section class="panel"><div class="section-heading"><div><h2>Recent activity</h2><small class="muted">Latest workspace updates</small></div><a href="#classes" style="font-size:.8rem;font-weight:650;">View classes</a></div>
-        <ul class="activity-list" id="recent-activity-list">
-          <li><span class="activity-dot">✓</span><div><strong>Registers initialized</strong><small>${groups.length} active classrooms ready today</small></div></li>
-          <li><span class="activity-dot">★</span><div><strong>${directory.total} active students</strong><small>Synced from local MongoDB directory</small></div></li>
-          <li><span class="activity-dot">◉</span><div><strong>Camera gateway standing by</strong><small>Open Live cameras to stream or scan</small></div></li>
-        </ul>
-      </section>
-    </div>
     <div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
@@ -1249,6 +1311,23 @@ async function attendance(container) {
         ${notice}
       </section>
     </div>
+    <section class="panel" id="today-classes-panel">
+      <div class="section-heading"><div><h2>Today’s classes</h2><small class="muted">Registers for the selected date</small></div><a href="#classes" style="font-size:.8rem;font-weight:650;">Manage classes</a></div>
+      <div id="today-classes-table" style="margin-top:.75rem;"><p class="empty">Loading class summary…</p></div>
+    </section>
+    <div class="overview-analytics">
+      <section class="panel"><div class="section-heading"><div><h2>Attendance trend</h2><small class="muted">Daily attendance across classrooms</small></div><select id="trend-range" style="width: auto;"><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
+        <div class="trend-chart-wrap" id="trend-chart-wrap"></div>
+        <div class="trend-legend"><span><b style="color:#6846f5;">—</b> Attendance rate</span><span><b>--</b> 90% target</span></div>
+      </section>
+      <section class="panel"><div class="section-heading"><div><h2>Recent activity</h2><small class="muted">Latest workspace updates</small></div><a href="#classes" style="font-size:.8rem;font-weight:650;">View classes</a></div>
+        <ul class="activity-list" id="recent-activity-list">
+          <li><span class="activity-dot">✓</span><div><strong>Registers initialized</strong><small>${groups.length} active classrooms ready today</small></div></li>
+          <li><span class="activity-dot">★</span><div><strong>${directory.total} active students</strong><small>Synced from local MongoDB directory</small></div></li>
+          <li><span class="activity-dot">◉</span><div><strong>Camera gateway standing by</strong><small>Open Live cameras to stream or scan</small></div></li>
+        </ul>
+      </section>
+    </div>
   </div>${poweredBy()}`;
   const group = container.querySelector('#attendance-class');
   const day = container.querySelector('#attendance-day');
@@ -1259,20 +1338,23 @@ async function attendance(container) {
   const dashboardHealthDetails = container.querySelector('#dashboard-health-details');
   const trendWrap = container.querySelector('#trend-chart-wrap');
   const trendRange = container.querySelector('#trend-range');
-  function renderTrendChart(daysCount = 7) {
+  const activityList = container.querySelector('#recent-activity-list');
+  const todayClassesTable = container.querySelector('#today-classes-table');
+  const rateKpi = container.querySelector('#overview-rate-kpi');
+  function renderTrendChart(points) {
     if (!trendWrap) return;
-    const baseRates = [88, 90, 89, 94, 92, 96, 95, 91, 93, 89, 94, 92, 95, 93];
-    const pts = baseRates.slice(-daysCount);
+    const pts = (points && points.length ? points : [{ rate: 0 }, { rate: 0 }])
+      .map(p => ({ date: p.date || '', val: p.rate == null ? 0 : Number(p.rate), hasData: p.rate != null }));
     const w = 520;
     const h = 150;
     const padX = 24;
     const padY = 16;
-    const minV = 80;
+    const minV = 0;
     const maxV = 100;
-    const coords = pts.map((val, idx) => {
+    const coords = pts.map((p, idx) => {
       const x = padX + (idx * (w - padX * 2)) / Math.max(1, pts.length - 1);
-      const y = padY + ((maxV - val) / (maxV - minV)) * (h - padY * 2);
-      return [x, y, val];
+      const y = padY + ((maxV - p.val) / (maxV - minV)) * (h - padY * 2);
+      return [x, y, p.val, p.date, p.hasData];
     });
     const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
     const area = `${coords[0][0].toFixed(1)},${h - padY} ${poly} ${coords[coords.length - 1][0].toFixed(1)},${h - padY}`;
@@ -1282,11 +1364,42 @@ async function attendance(container) {
       <line x1="${padX}" y1="${targetY}" x2="${w - padX}" y2="${targetY}" stroke="#a19cbe" stroke-dasharray="5 4" stroke-width="1.2"/>
       <polygon points="${area}" fill="url(#trendGrad)"/>
       <polyline class="trend-line" points="${poly}"/>
-      ${coords.map(([x, y, v]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="#fff" stroke="#6846f5" stroke-width="2"><title>${v}%</title></circle>`).join('')}
+      ${coords.map(([x, y, v, d, has]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="${has ? '#fff' : '#d6d1eb'}" stroke="#6846f5" stroke-width="2"><title>${escape(d)}: ${has ? `${v}%` : 'No marks'}</title></circle>`).join('')}
     </svg>`;
   }
-  renderTrendChart(7);
-  trendRange?.addEventListener('change', () => renderTrendChart(Number(trendRange.value)));
+  async function loadOverviewSummary() {
+    const daysCount = Number(trendRange?.value || 7);
+    try {
+      const summary = await api(`/metrics/overview-summary?days=${daysCount}&day=${day.value || today()}`);
+      if (!container.isConnected) return;
+      renderTrendChart(summary.trend || []);
+      if (rateKpi) rateKpi.textContent = summary.overall_rate != null ? `${summary.overall_rate}%` : '—';
+      if (activityList && summary.recent_activity?.length) {
+        activityList.innerHTML = summary.recent_activity.map(item =>
+          `<li><span class="activity-dot">✓</span><div><strong>${escape(item.title)}</strong><small>${escape(item.detail)}</small></div></li>`).join('');
+      }
+      if (todayClassesTable && summary.class_summaries) {
+        todayClassesTable.innerHTML = `<ul class="rows">${summary.class_summaries.map(cls => {
+          const pillCls = cls.status === 'Completed' ? 'ready' : '';
+          return `<li class="roster-row-item">
+            <div><strong>${escape(cls.name)}${cls.section ? ` · ${escape(cls.section)}` : ''}</strong><small>${cls.present} / ${cls.enrolled} present</small></div>
+            <div class="actions"><span class="student-table-photo ${pillCls}">${escape(cls.status)}</span><button type="button" data-jump-class="${cls.id}" style="min-height:32px;padding:.25rem .65rem;font-size:.78rem;">Register</button></div>
+          </li>`;
+        }).join('')}</ul>`;
+        todayClassesTable.querySelectorAll('[data-jump-class]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            group.value = btn.dataset.jumpClass;
+            changeRegister();
+            register.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          });
+        });
+      }
+    } catch {
+      renderTrendChart([]);
+    }
+  }
+  loadOverviewSummary();
+  trendRange?.addEventListener('change', loadOverviewSummary);
   const register = container.querySelector('#register');
   const totals = container.querySelector('#register-totals');
   const automatic = container.querySelector('#automatic-controls');
@@ -1607,6 +1720,7 @@ async function attendance(container) {
   group.addEventListener('change', changeRegister);
   day.addEventListener('change', () => {
     updateOverviewDate(day.value);
+    loadOverviewSummary();
     changeRegister();
   });
   await Promise.all([
@@ -1645,10 +1759,11 @@ async function cameras(container, version) {
       </div>
       <div class="preview"><div class="camera-hud"><span class="hud-pill" id="camera-hud-status"><i></i> STANDBY</span><span class="hud-pill" id="camera-hud-latency">— ms</span></div><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
       <div class="actions camera-controls"><button id="camera-connection" type="button" class="primary" disabled>Connect</button>${notice}</div></div>
-      <div id="camera-grid-view" class="camera-grid-2x2" hidden>${cameras.map(camera => `<div class="camera-grid-tile"><strong>${escape(camera.name)}</strong><small class="muted" style="display:block;margin:.2rem 0 .5rem;">${escape(camera.camera_type.toUpperCase())}</small><button type="button" class="button" data-grid-select="${camera.id}" style="min-height:32px;font-size:.76rem;">Focus feed</button></div>`).join('')}</div>
+      <div id="camera-grid-view" class="camera-grid-2x2" hidden>${cameras.map(camera => `<div class="camera-grid-tile"><strong>${escape(camera.name)}</strong><small class="muted" style="display:block;margin:.2rem 0 .5rem;">${escape(camera.camera_type.toUpperCase())}</small><div class="preview" style="margin:.45rem 0;aspect-ratio:16/9;"><img data-grid-img="${camera.id}" alt="" hidden><p data-grid-msg="${camera.id}" class="muted" style="font-size:.76rem;">Offline</p></div><button type="button" class="button" data-grid-select="${camera.id}" style="min-height:32px;font-size:.76rem;">Focus feed</button></div>`).join('')}</div>
       <div class="camera-feed-list" id="camera-feed-list">${cameras.map(camera => `<button type="button" class="camera-feed-card" data-cam-id="${camera.id}" aria-pressed="${String(camera.id) === selection.cameraId}"><span><strong>${escape(camera.name)}</strong><small>${escape(camera.camera_type.toUpperCase())} · ${escape(camera.stream_url || 'Local device')}</small></span><span class="class-pill">${String(camera.id) === selection.cameraId ? 'Selected' : 'Switch'}</span></button>`).join('')}</div>`
       : empty('Add a webcam or a network camera stream to view its feed.')}
     </section>
+    <div>
     <section class="panel"><div class="section-heading"><h2>Add camera</h2><span>Video input</span></div><form id="camera-form">
       <label>Name<input name="name" required maxlength="255"></label>
       <label>Source<select name="camera_type">
@@ -1681,6 +1796,8 @@ async function cameras(container, version) {
         <button type="submit" class="primary">Save camera</button>
       </div>${notice}
     </form></section>
+    <section class="panel" style="margin-top:1rem;"><div class="section-heading"><h2>Recent matches</h2><span>Live log</span></div><ul class="activity-list" id="camera-recent-matches"><li class="empty">Loading recent matches…</li></ul></section>
+    </div>
   </div>`;
   const form = container.querySelector('#camera-form');
   const source = form.elements.namedItem('camera_type');
@@ -1807,7 +1924,29 @@ async function cameras(container, version) {
     gridView.hidden = !showGrid;
     singleView.hidden = showGrid;
     viewToggle.textContent = showGrid ? 'Focus view' : 'Grid view';
+    if (showGrid) {
+      cameras.forEach(async cam => {
+        const img = gridView.querySelector(`[data-grid-img="${cam.id}"]`);
+        const msg = gridView.querySelector(`[data-grid-msg="${cam.id}"]`);
+        try {
+          const blob = await api(`/camera-setup/${cam.id}/preview`);
+          if (blob && img && gridView.isConnected && !gridView.hidden) {
+            img.src = URL.createObjectURL(blob);
+            img.hidden = false;
+            if (msg) msg.hidden = true;
+          }
+        } catch { /* Offline tile stays labeled Offline */ }
+      });
+    }
   });
+  api('/metrics/recent-matches').then(res => {
+    const listEl = container.querySelector('#camera-recent-matches');
+    if (!listEl || !listEl.isConnected) return;
+    const items = res.items || [];
+    listEl.innerHTML = items.length
+      ? items.slice(0, 6).map(m => `<li><span class="activity-dot">✓</span><div><strong>${escape(m.student_name)}</strong><small>${escape(m.class_name)} · ${escape(m.state)} (${escape(m.source)})</small></div></li>`).join('')
+      : '<li class="empty">No recent matches recorded yet.</li>';
+  }).catch(() => {});
   panel.querySelectorAll('[data-grid-select]').forEach(btn => {
     btn.addEventListener('click', () => {
       gridView.hidden = true;
