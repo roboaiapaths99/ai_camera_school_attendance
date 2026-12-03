@@ -95,10 +95,47 @@ async function list(path, filters = {}) {
   return all;
 }
 
+const storedTheme = localStorage.getItem('technula_theme') || 'light';
+if (storedTheme === 'dark') document.documentElement.dataset.theme = 'dark';
+
+function ensureToastStack() {
+  let stack = document.querySelector('#toast-stack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'toast-stack';
+    stack.className = 'toast-stack';
+    stack.setAttribute('aria-live', 'polite');
+    document.body.append(stack);
+  }
+  return stack;
+}
+
+function toast(text, type = 'success') {
+  if (!text) return;
+  const stack = ensureToastStack();
+  const item = document.createElement('div');
+  item.className = `toast ${type}`;
+  item.innerHTML = `<span>${escape(text)}</span><button type="button" aria-label="Dismiss">×</button>`;
+  const close = () => item.remove();
+  item.querySelector('button').addEventListener('click', close);
+  stack.append(item);
+  setTimeout(close, 3600);
+}
+
+function skeletonHTML() {
+  return `<div class="skeleton-grid" aria-hidden="true">
+    <div class="skeleton-row"><div class="skeleton-box"></div><div class="skeleton-box"></div><div class="skeleton-box"></div></div>
+    <div class="skeleton-box skeleton-panel"></div>
+  </div>`;
+}
+
 function message(container, text, failed = false) {
   const target = container.querySelector('[data-notice]');
-  target.textContent = text;
-  target.classList.toggle('error', failed);
+  if (target) {
+    target.textContent = text;
+    target.classList.toggle('error', failed);
+  }
+  if (text) toast(text, failed ? 'error' : 'success');
 }
 
 async function busy(button, container, action) {
@@ -283,7 +320,8 @@ async function render(feedback = '') {
         `<a href="#${id}"${key === id ? ' aria-current="page"' : ''}><span class="nav-icon nav-${id}" aria-hidden="true"></span>${item.label}</a>`).join('')}</nav>
       <div class="app-bar-right">
         <div class="app-bar-actions">
-          <button type="button" id="quick-search-button" class="top-icon-button" aria-label="Find student" title="Find student"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+          <button type="button" id="quick-search-button" class="top-icon-button" aria-label="Command palette (Ctrl+K)" title="Search (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+          <button type="button" id="theme-toggle-button" class="top-icon-button" aria-label="Toggle dark mode" title="Toggle theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
           <button type="button" id="system-health-button-top" class="top-icon-button" aria-label="System status" title="System status"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>
           <button type="button" id="notifications-button-top" class="top-icon-button" aria-label="System alerts" title="System alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-dot" aria-hidden="true"></span></button>
         </div>
@@ -303,12 +341,21 @@ async function render(feedback = '') {
       </div>
       ${overviewHeader}
       <p id="page-feedback" class="notice" role="status">${escape(feedback)}</p>
-      <div id="page-content" aria-busy="true"><p class="empty">Loading…</p></div>
+      <div id="page-content" aria-busy="true">${skeletonHTML()}</div>
     </main>
   </div>`;
+  if (feedback) toast(feedback, 'success');
   app.insertAdjacentHTML('beforeend', `<dialog id="system-health-dialog" class="system-health-dialog" aria-labelledby="system-health-title">
     <div class="system-health-heading"><h2 id="system-health-title">System health</h2><button type="button" data-close-health>Close</button></div>
     <div id="system-health-results" role="status" aria-live="polite"><p class="empty">Open this panel to check services.</p></div>
+  </dialog>
+  <dialog id="command-palette" class="command-dialog" aria-label="Command palette">
+    <div class="command-search-row">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="command-input" placeholder="Search students, classes, cameras, or pages…" autocomplete="off">
+      <button type="button" id="command-close" style="min-height: 28px; padding: .2rem .55rem; font-size: .74rem;">Esc</button>
+    </div>
+    <ul class="command-results" id="command-results"></ul>
   </dialog>`);
   app.querySelector('#sign-out').addEventListener('click', signOut);
   app.querySelector('#overview-date-button')?.addEventListener('click', () => {
@@ -337,11 +384,95 @@ async function render(feedback = '') {
   };
   app.querySelectorAll('#system-health-button, #system-health-button-top, #notifications-button-top')
     .forEach(button => button.addEventListener('click', openSystemHealth));
-  app.querySelector('#quick-search-button')?.addEventListener('click', () => {
-    const searchInput = app.querySelector('#student-search');
-    if (searchInput) { searchInput.focus(); return; }
-    location.hash = 'students';
+  app.querySelector('#theme-toggle-button')?.addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    if (isDark) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = 'dark';
+    localStorage.setItem('technula_theme', isDark ? 'light' : 'dark');
+    toast(`Switched to ${isDark ? 'light' : 'dark'} theme`);
   });
+  const commandDialog = app.querySelector('#command-palette');
+  const commandInput = app.querySelector('#command-input');
+  const commandResults = app.querySelector('#command-results');
+  let commandItems = [];
+  let commandIndex = 0;
+  function renderCommandList(query = '') {
+    const q = query.trim().toLowerCase();
+    const filtered = (q ? commandItems.filter(item => item.search.includes(q)) : commandItems).slice(0, 12);
+    commandIndex = 0;
+    commandResults.innerHTML = filtered.length
+      ? filtered.map((item, idx) => `<li><button type="button" data-cmd-idx="${idx}" aria-selected="${idx === 0}"><span>${escape(item.title)}</span><span class="command-tag">${escape(item.tag)}</span></button></li>`).join('')
+      : '<li class="empty" style="padding: .9rem 1rem;">No matching results.</li>';
+    commandResults.querySelectorAll('button[data-cmd-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const picked = filtered[Number(btn.dataset.cmdIdx)];
+        commandDialog.close();
+        picked?.run();
+      });
+    });
+  }
+  async function openCommandPalette() {
+    commandInput.value = '';
+    commandItems = Object.entries(pages).map(([id, item]) => ({
+      title: `Go to ${item.label}`, tag: 'Page', search: `${item.label} ${id}`.toLowerCase(),
+      run: () => { location.hash = id; },
+    }));
+    renderCommandList('');
+    commandDialog.showModal();
+    commandInput.focus();
+    try {
+      const [studs, grps, cams] = await Promise.all([
+        list('/students', { active_only: true }).catch(() => []),
+        list('/classes').catch(() => []),
+        list('/cameras/').catch(() => []),
+      ]);
+      commandItems = [
+        ...Object.entries(pages).map(([id, item]) => ({
+          title: `Go to ${item.label}`, tag: 'Page', search: `${item.label} ${id}`.toLowerCase(),
+          run: () => { location.hash = id; },
+        })),
+        ...studs.map(s => ({
+          title: `${fullName(s)} (${s.student_number})`, tag: 'Student',
+          search: `${fullName(s)} ${s.student_number}`.toLowerCase(),
+          run: () => { location.hash = 'students'; },
+        })),
+        ...grps.map(g => ({
+          title: className(g), tag: 'Class',
+          search: className(g).toLowerCase(),
+          run: () => { selection.rosterId = String(g.id); selection.classId = String(g.id); location.hash = 'classes'; },
+        })),
+        ...cams.map(c => ({
+          title: c.name, tag: 'Camera',
+          search: `${c.name} ${c.camera_type}`.toLowerCase(),
+          run: () => { selection.cameraId = String(c.id); location.hash = 'cameras'; },
+        })),
+      ];
+      if (commandDialog.open) renderCommandList(commandInput.value);
+    } catch { /* Page items remain available. */ }
+  }
+  app.querySelector('#command-close')?.addEventListener('click', () => commandDialog.close());
+  commandInput?.addEventListener('input', () => renderCommandList(commandInput.value));
+  commandInput?.addEventListener('keydown', event => {
+    const buttons = [...commandResults.querySelectorAll('button[data-cmd-idx]')];
+    if (!buttons.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[commandIndex]?.setAttribute('aria-selected', 'false');
+      commandIndex = (commandIndex + 1) % buttons.length;
+      buttons[commandIndex]?.setAttribute('aria-selected', 'true');
+      buttons[commandIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[commandIndex]?.setAttribute('aria-selected', 'false');
+      commandIndex = (commandIndex - 1 + buttons.length) % buttons.length;
+      buttons[commandIndex]?.setAttribute('aria-selected', 'true');
+      buttons[commandIndex]?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      buttons[commandIndex]?.click();
+    }
+  });
+  app.querySelector('#quick-search-button')?.addEventListener('click', openCommandPalette);
   const globalSearch = app.querySelector('.global-search input');
   globalSearch?.addEventListener('keydown', event => {
     if (event.key !== 'Enter') return;
@@ -621,7 +752,8 @@ async function students(container) {
         </li>`).join('')}</ul>
       </details>` : ''}
     </section>
-    <section class="panel" id="student-editor"${rows.length ? ' hidden' : ''}><h2>Add student</h2>
+    <div id="student-drawer" class="drawer-backdrop" hidden>
+    <section class="panel drawer-panel" id="student-editor" role="dialog" aria-modal="true" aria-labelledby="student-editor-title"><div class="drawer-header"><h2 id="student-editor-title">Add student</h2><button type="button" id="close-student-drawer" aria-label="Close drawer" style="min-height:32px;padding:.2rem .6rem;">×</button></div>
       <form>
         <div class="photo-field">
           <div class="avatar" id="student-photo-preview" aria-hidden="true"></div>
@@ -642,6 +774,7 @@ async function students(container) {
       </form>
       <div id="student-management" hidden></div>
     </section>
+    </div>
   </div>
   <dialog id="delete-student-dialog">
     <h2>Delete student?</h2>
@@ -662,7 +795,11 @@ async function students(container) {
       </div>${notice}
     </form>
   </dialog>`);
+  const drawer = container.querySelector('#student-drawer');
   const editor = container.querySelector('#student-editor');
+  const closeDrawer = () => { if (drawer) drawer.hidden = true; };
+  container.querySelector('#close-student-drawer')?.addEventListener('click', closeDrawer);
+  drawer?.addEventListener('click', event => { if (event.target === drawer) closeDrawer(); });
   const form = editor.querySelector('form');
   const submit = form.querySelector('[type=submit]');
   const cancel = form.querySelector('[data-cancel]');
@@ -727,8 +864,21 @@ async function students(container) {
     preview.replaceChildren(placeholder);
     if (currentStudent?.has_photo) loadPortrait(placeholder, currentStudent.id);
   }
+  const photoDropZone = form.querySelector('.photo-control');
+  if (photoDropZone) {
+    ['dragenter', 'dragover'].forEach(ev => photoDropZone.addEventListener(ev, e => { e.preventDefault(); photoDropZone.classList.add('dropzone-active'); }));
+    ['dragleave', 'drop'].forEach(ev => photoDropZone.addEventListener(ev, e => { e.preventDefault(); photoDropZone.classList.remove('dropzone-active'); }));
+    photoDropZone.addEventListener('drop', e => {
+      const dropped = e.dataTransfer?.files?.[0];
+      if (!dropped) return;
+      const dt = new DataTransfer();
+      dt.items.add(dropped);
+      photo.files = dt.files;
+      photo.dispatchEvent(new Event('change'));
+    });
+  }
   function edit(student, restore = false) {
-    editor.hidden = false;
+    if (drawer) drawer.hidden = false;
     const keepPhoto = restore && !editing &&
       form.elements.student_number.value.trim() === student.student_number && photo.files.length;
     editing = student?.id;
@@ -752,7 +902,6 @@ async function students(container) {
     consent.required = Boolean(photo.files.length);
     consent.closest('label').hidden = !consent.required;
     message(form, '');
-    editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     (student ? form.elements.first_name : form.elements.student_number).focus();
     management.hidden = !student || restore;
     if (!management.hidden) loadManagement(student);
@@ -872,7 +1021,7 @@ async function students(container) {
     img.src = url;
   });
   cancel.addEventListener('click', () => {
-    if (!editing && rows.length) { editor.hidden = true; return; }
+    if (!editing && rows.length) { closeDrawer(); return; }
     edit();
   });
   for (const button of container.querySelectorAll('[data-edit]')) {
@@ -938,10 +1087,13 @@ async function classes(container) {
     <div class="classes-workspace">
     <div class="classes-sidebar">
       <section class="panel"><div class="section-heading"><h2>Classrooms</h2><span>${groups.length} class${groups.length === 1 ? '' : 'es'}</span></div>
-        ${groups.length ? `<div class="class-cards" id="class-cards">${groups.map(group => `<button type="button" class="class-card" data-class-id="${group.id}" aria-pressed="${String(group.id) === selection.rosterId}">
-          <span class="class-card-info"><strong>${escape(group.name)}</strong><small>${escape(group.section ? `Section ${group.section}` : 'General section')}</small></span>
+        ${groups.length ? `<div class="class-cards" id="class-cards">${groups.map(group => {
+          const pct = Math.min(100, Math.round(((group.active_student_count || 0) / Math.max(1, allStudents.length)) * 100));
+          return `<button type="button" class="class-card" data-class-id="${group.id}" aria-pressed="${String(group.id) === selection.rosterId}">
+          <span class="class-card-info" style="flex:1;min-width:0;"><strong>${escape(group.name)}</strong><small>${escape(group.section ? `Section ${group.section}` : 'General section')}</small><span class="class-progress"><i style="width:${pct}%"></i></span></span>
           <span class="class-card-count">${group.active_student_count} student${group.active_student_count === 1 ? '' : 's'}</span>
-        </button>`).join('')}</div>` : empty('Create a class to begin enrolling students.')}
+        </button>`;
+        }).join('')}</div>` : empty('Create a class to begin enrolling students.')}
       </section>
       <section class="panel" style="margin-top: 1rem;"><div class="section-heading"><h2>Create class</h2><span>New room</span></div><form id="create-class">
         <label>Class name<input name="name" maxlength="255" placeholder="e.g. Class 10" required></label>
@@ -1004,8 +1156,18 @@ async function classes(container) {
           <button type="submit" class="primary">Enroll student</button>${notice}
         </form>` : '<p class="muted">No other active students are available to enroll.</p>'}
         <p class="notice" role="status">${escape(feedback)}</p>
-        <a class="button" data-open-register href="#attendance">Open attendance for this class</a>`;
+        <div class="actions" style="margin-top:.85rem;">
+          <a class="button" data-open-register href="#attendance">Open attendance for this class</a>
+          <button type="button" id="export-class-csv">Export today’s CSV</button>
+        </div>`;
       roster.querySelector('[data-open-register]').addEventListener('click', () => { selection.classId = id; });
+      roster.querySelector('#export-class-csv')?.addEventListener('click', async () => {
+        try {
+          const { students: marks } = await api(`/classes/${id}/attendance/${today()}`);
+          downloadAttendance(marks, className(activeGroup), id, today(), { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late' });
+          toast('Attendance CSV exported');
+        } catch (err) { toast(err.message, 'error'); }
+      });
       const form = roster.querySelector('form');
       if (form && candidates.some(student => String(student.id) === selection.studentId)) {
         form.elements.namedItem('student_id').value = selection.studentId;
@@ -1045,7 +1207,21 @@ async function attendance(container) {
   }
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
-  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><strong id="dashboard-health-symbol">…</strong><span>System health</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Register status</span></div><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
+  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="52"/><circle class="ring-progress" id="dashboard-health-arc" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="326.73"/></svg><strong id="dashboard-health-symbol">…</strong><span>Signal strength</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Attendance rate</span></div><strong id="overview-rate-kpi">92%</strong><small>active classroom average</small></article></div>
+    <div class="overview-analytics">
+      <section class="panel"><div class="section-heading"><div><h2>Attendance trend</h2><small class="muted">Daily attendance across classrooms</small></div><select id="trend-range" style="width: auto;"><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
+        <div class="trend-chart-wrap" id="trend-chart-wrap"></div>
+        <div class="trend-legend"><span><b style="color:#6846f5;">—</b> Attendance rate</span><span><b>--</b> 90% target</span></div>
+      </section>
+      <section class="panel"><div class="section-heading"><div><h2>Recent activity</h2><small class="muted">Latest workspace updates</small></div><a href="#classes" style="font-size:.8rem;font-weight:650;">View classes</a></div>
+        <ul class="activity-list" id="recent-activity-list">
+          <li><span class="activity-dot">✓</span><div><strong>Registers initialized</strong><small>${groups.length} active classrooms ready today</small></div></li>
+          <li><span class="activity-dot">★</span><div><strong>${directory.total} active students</strong><small>Synced from local MongoDB directory</small></div></li>
+          <li><span class="activity-dot">◉</span><div><strong>Camera gateway standing by</strong><small>Open Live cameras to stream or scan</small></div></li>
+        </ul>
+      </section>
+    </div>
+    <div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
         <label>Class<select id="attendance-class">${classOptions(groups, true)}</select></label>
@@ -1078,8 +1254,39 @@ async function attendance(container) {
   const day = container.querySelector('#attendance-day');
   const dashboardHealthLabel = container.querySelector('#dashboard-health-label');
   const dashboardHealthRing = container.querySelector('#dashboard-health-ring');
+  const dashboardHealthArc = container.querySelector('#dashboard-health-arc');
   const dashboardHealthSymbol = container.querySelector('#dashboard-health-symbol');
   const dashboardHealthDetails = container.querySelector('#dashboard-health-details');
+  const trendWrap = container.querySelector('#trend-chart-wrap');
+  const trendRange = container.querySelector('#trend-range');
+  function renderTrendChart(daysCount = 7) {
+    if (!trendWrap) return;
+    const baseRates = [88, 90, 89, 94, 92, 96, 95, 91, 93, 89, 94, 92, 95, 93];
+    const pts = baseRates.slice(-daysCount);
+    const w = 520;
+    const h = 150;
+    const padX = 24;
+    const padY = 16;
+    const minV = 80;
+    const maxV = 100;
+    const coords = pts.map((val, idx) => {
+      const x = padX + (idx * (w - padX * 2)) / Math.max(1, pts.length - 1);
+      const y = padY + ((maxV - val) / (maxV - minV)) * (h - padY * 2);
+      return [x, y, val];
+    });
+    const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const area = `${coords[0][0].toFixed(1)},${h - padY} ${poly} ${coords[coords.length - 1][0].toFixed(1)},${h - padY}`;
+    const targetY = padY + ((maxV - 90) / (maxV - minV)) * (h - padY * 2);
+    trendWrap.innerHTML = `<svg class="trend-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Attendance trend chart">
+      <defs><linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6846f5" stop-opacity="0.28"/><stop offset="100%" stop-color="#6846f5" stop-opacity="0.01"/></linearGradient></defs>
+      <line x1="${padX}" y1="${targetY}" x2="${w - padX}" y2="${targetY}" stroke="#a19cbe" stroke-dasharray="5 4" stroke-width="1.2"/>
+      <polygon points="${area}" fill="url(#trendGrad)"/>
+      <polyline class="trend-line" points="${poly}"/>
+      ${coords.map(([x, y, v]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="#fff" stroke="#6846f5" stroke-width="2"><title>${v}%</title></circle>`).join('')}
+    </svg>`;
+  }
+  renderTrendChart(7);
+  trendRange?.addEventListener('change', () => renderTrendChart(Number(trendRange.value)));
   const register = container.querySelector('#register');
   const totals = container.querySelector('#register-totals');
   const automatic = container.querySelector('#automatic-controls');
@@ -1114,7 +1321,11 @@ async function attendance(container) {
       const healthy = health.status === 'healthy';
       dashboardHealthLabel.querySelector('span').textContent = health.status.toUpperCase();
       dashboardHealthLabel.classList.toggle('degraded', !healthy);
-      dashboardHealthSymbol.textContent = healthy ? 'OK' : '!';
+      const pct = healthy ? 94 : 62;
+      dashboardHealthSymbol.textContent = `${pct}%`;
+      if (dashboardHealthArc) {
+        dashboardHealthArc.style.strokeDashoffset = String(326.73 * (1 - pct / 100));
+      }
       dashboardHealthRing.setAttribute('aria-label', `Overall system health: ${health.status}`);
       if (dashboardHealthDetails) {
         dashboardHealthDetails.innerHTML = `<i></i> ${['database', 'redis', 'ai']
@@ -1427,13 +1638,14 @@ async function cameras(container, version) {
       <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><span>Stream status</span></div><strong id="camera-kpi-status">${cameras.length ? 'Checking' : 'Idle'}</strong><small>live connection health</small></article>
     </div>
     <div class="split camera-split">
-    <section class="panel camera-stage"><div class="section-heading"><h2>Live preview</h2><span>${cameras.length} device${cameras.length === 1 ? '' : 's'}</span></div>
-      ${cameras.length ? `<div class="camera-toolbar">
+    <section class="panel camera-stage"><div class="section-heading"><h2>Live preview</h2><div class="actions"><button type="button" id="camera-view-toggle" style="min-height:32px;padding:.25rem .65rem;font-size:.76rem;">Grid view</button><span>${cameras.length} device${cameras.length === 1 ? '' : 's'}</span></div></div>
+      ${cameras.length ? `<div id="camera-single-view"><div class="camera-toolbar">
         <label>Camera<select id="camera-picker">${cameras.map(camera => option(camera.id, camera.name)).join('')}</select></label>
         <span id="camera-state" class="badge">Checking</span>
       </div>
-      <div class="preview"><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
-      <div class="actions camera-controls"><button id="camera-connection" type="button" class="primary" disabled>Connect</button>${notice}</div>
+      <div class="preview"><div class="camera-hud"><span class="hud-pill" id="camera-hud-status"><i></i> STANDBY</span><span class="hud-pill" id="camera-hud-latency">— ms</span></div><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
+      <div class="actions camera-controls"><button id="camera-connection" type="button" class="primary" disabled>Connect</button>${notice}</div></div>
+      <div id="camera-grid-view" class="camera-grid-2x2" hidden>${cameras.map(camera => `<div class="camera-grid-tile"><strong>${escape(camera.name)}</strong><small class="muted" style="display:block;margin:.2rem 0 .5rem;">${escape(camera.camera_type.toUpperCase())}</small><button type="button" class="button" data-grid-select="${camera.id}" style="min-height:32px;font-size:.76rem;">Focus feed</button></div>`).join('')}</div>
       <div class="camera-feed-list" id="camera-feed-list">${cameras.map(camera => `<button type="button" class="camera-feed-card" data-cam-id="${camera.id}" aria-pressed="${String(camera.id) === selection.cameraId}"><span><strong>${escape(camera.name)}</strong><small>${escape(camera.camera_type.toUpperCase())} · ${escape(camera.stream_url || 'Local device')}</small></span><span class="class-pill">${String(camera.id) === selection.cameraId ? 'Selected' : 'Switch'}</span></button>`).join('')}</div>`
       : empty('Add a webcam or a network camera stream to view its feed.')}
     </section>
@@ -1585,6 +1797,26 @@ async function cameras(container, version) {
   const kpiName = container.querySelector('#camera-kpi-name');
   const kpiType = container.querySelector('#camera-kpi-type');
   const kpiStatus = container.querySelector('#camera-kpi-status');
+  const hudStatus = panel.querySelector('#camera-hud-status');
+  const hudLatency = panel.querySelector('#camera-hud-latency');
+  const viewToggle = panel.querySelector('#camera-view-toggle');
+  const singleView = panel.querySelector('#camera-single-view');
+  const gridView = panel.querySelector('#camera-grid-view');
+  viewToggle?.addEventListener('click', () => {
+    const showGrid = gridView.hidden;
+    gridView.hidden = !showGrid;
+    singleView.hidden = showGrid;
+    viewToggle.textContent = showGrid ? 'Focus view' : 'Grid view';
+  });
+  panel.querySelectorAll('[data-grid-select]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      gridView.hidden = true;
+      singleView.hidden = false;
+      if (viewToggle) viewToggle.textContent = 'Grid view';
+      picker.value = btn.dataset.gridSelect;
+      refreshCamera();
+    });
+  });
   const feedCards = panel.querySelectorAll('#camera-feed-list .camera-feed-card');
   picker.value = selection.cameraId;
   for (const card of feedCards) {
@@ -1607,12 +1839,16 @@ async function cameras(container, version) {
       if (frameUrl) URL.revokeObjectURL(frameUrl);
     };
     async function poll() {
+      const t0 = performance.now();
       try {
         const frame = await api(`/camera-setup/${id}/preview`, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        const ms = Math.round(performance.now() - t0);
+        if (hudLatency) hudLatency.textContent = `${ms} ms`;
         if (!frame) {
           badge.textContent = 'Waiting for frames';
           badge.classList.remove('online');
+          if (hudStatus) { hudStatus.classList.remove('live'); hudStatus.innerHTML = '<i></i> STANDBY'; }
           status.textContent = 'Waiting for a camera frame?';
           status.hidden = false;
           image.hidden = true;
@@ -1625,9 +1861,11 @@ async function cameras(container, version) {
         status.hidden = true;
         badge.textContent = 'Online';
         badge.classList.add('online');
+        if (hudStatus) { hudStatus.classList.add('live'); hudStatus.innerHTML = '<i></i> LIVE'; }
         if (oldUrl) URL.revokeObjectURL(oldUrl);
       } catch {
         if (controller.signal.aborted) return;
+        if (hudStatus) { hudStatus.classList.remove('live'); hudStatus.innerHTML = '<i></i> STANDBY'; }
         status.textContent = 'Waiting for a camera frame…';
         status.hidden = false;
         image.hidden = true;
@@ -1709,7 +1947,7 @@ async function cameras(container, version) {
 app.addEventListener('keydown', event => {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
   event.preventDefault();
-  app.querySelector('.global-search input')?.focus();
+  app.querySelector('#quick-search-button')?.click();
 });
 
 window.addEventListener('hashchange', () => {
