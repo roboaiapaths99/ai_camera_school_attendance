@@ -2,9 +2,9 @@ const host = location.port === '3000' ? 'http://127.0.0.1:8001' : '';
 const app = document.querySelector('#app');
 const pages = {
   attendance: { label: 'Overview', title: 'Overview', description: 'Daily activity across your classrooms.' },
-  students: { label: 'Students', description: 'Manage student profiles, photos, and class enrollment.' },
+  students: { label: 'Students', title: 'Student directory', description: 'Manage student profiles, photos, and class enrollment.' },
   classes: { label: 'Classes', description: 'Create classes and manage their student rosters.' },
-  cameras: { label: 'Live Cameras', description: 'Set up a camera and view its live feed.' },
+  cameras: { label: 'Live cameras', title: 'Live cameras', description: 'Set up a camera and view its live feed.' },
   staff: { label: 'Teachers', description: 'Manage teacher accounts and class assignments.' },
 };
 
@@ -128,7 +128,7 @@ function signOut() {
 }
 
 function logo() {
-  return '<div class="brand"><img class="brand-logo" src="/assets/classroom-signal-logo-hd.png" alt="Classroom Signal logo"><span>Classroom Signal</span></div>';
+  return '<div class="brand"><img class="brand-logo" src="/assets/classroom-signal-logo-hd.png" alt=""><span class="brand-pill"><span class="brand-wordmark"><img src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></span></div>';
 }
 
 function poweredBy() {
@@ -274,20 +274,27 @@ async function render(feedback = '') {
   const page = pages[key];
   const overviewDate = dateLabels(selection.day || today());
   const overviewHeader = key === 'attendance'
-    ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">${overviewDate.weekday}, ${overviewDate.long}</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button id="overview-date-button" class="overview-date" type="button" aria-label="Choose attendance date"><span>${overviewDate.short}</span><b aria-hidden="true">▣</b></button></header>`
-    : `<header class="page-title"><h1>${page.title || page.label}</h1><p>${page.description}</p></header>`;
+    ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">${overviewDate.weekday}, ${overviewDate.long}</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button id="overview-date-button" class="overview-date" type="button" aria-label="Choose attendance date"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><span>${overviewDate.short}</span></button></header>`
+    : `<header class="page-title"><div><h1>${page.title || page.label}</h1><p>${page.description}</p></div>${key === 'students' ? '<button type="button" class="primary" id="header-add-student">+ Add student</button>' : ''}</header>`;
   app.innerHTML = `<div class="layout" data-page="${key}">
     <header class="app-bar">
       ${logo()}
       <nav aria-label="Main navigation">${Object.entries(pages).map(([id, item]) =>
         `<a href="#${id}"${key === id ? ' aria-current="page"' : ''}><span class="nav-icon nav-${id}" aria-hidden="true"></span>${item.label}</a>`).join('')}</nav>
-      <details class="account-menu">
-        <summary aria-label="Account menu"><span id="account-initials" aria-hidden="true">••</span></summary>
-        <div class="account-popover">
-          <strong id="account-name">Signed in</strong>
-          <button id="sign-out" type="button" class="sign-out">Sign out</button>
+      <div class="app-bar-right">
+        <div class="app-bar-actions">
+          <button type="button" id="quick-search-button" class="top-icon-button" aria-label="Find student" title="Find student"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+          <button type="button" id="system-health-button-top" class="top-icon-button" aria-label="System status" title="System status"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>
+          <button type="button" id="notifications-button-top" class="top-icon-button" aria-label="System alerts" title="System alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-dot" aria-hidden="true"></span></button>
         </div>
-      </details>
+        <details class="account-menu">
+          <summary aria-label="Account menu"><span id="account-initials" aria-hidden="true">••</span><span class="account-copy"><strong id="account-name-summary">Admin</strong><small>Administrator</small></span></summary>
+          <div class="account-popover">
+            <strong id="account-name">Signed in</strong>
+            <button id="sign-out" type="button" class="sign-out">Sign out</button>
+          </div>
+        </details>
+      </div>
     </header>
     <main class="workspace">
       <div class="workspace-topbar">
@@ -315,7 +322,7 @@ async function render(feedback = '') {
   const healthDialog = app.querySelector('#system-health-dialog');
   const healthResults = healthDialog.querySelector('#system-health-results');
   healthDialog.querySelector('[data-close-health]').addEventListener('click', () => healthDialog.close());
-  app.querySelector('#system-health-button').addEventListener('click', async () => {
+  const openSystemHealth = async () => {
     healthDialog.showModal();
     healthResults.innerHTML = '<p class="empty">Checking API, database, Redis, and AI status…</p>';
     try {
@@ -327,6 +334,13 @@ async function render(feedback = '') {
     } catch (error) {
       healthResults.innerHTML = `<p role="alert">${escape(error.message)}</p>`;
     }
+  };
+  app.querySelectorAll('#system-health-button, #system-health-button-top, #notifications-button-top')
+    .forEach(button => button.addEventListener('click', openSystemHealth));
+  app.querySelector('#quick-search-button')?.addEventListener('click', () => {
+    const searchInput = app.querySelector('#student-search');
+    if (searchInput) { searchInput.focus(); return; }
+    location.hash = 'students';
   });
   const globalSearch = app.querySelector('.global-search input');
   globalSearch?.addEventListener('keydown', event => {
@@ -350,6 +364,8 @@ async function render(feedback = '') {
     const { subject } = identity;
     accountName.textContent = subject;
     accountInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
+    const accountSummary = app.querySelector('#account-name-summary');
+    if (accountSummary) accountSummary.textContent = subject;
     const topbarName = app.querySelector('#topbar-name');
     const topbarInitials = app.querySelector('#topbar-initials');
     if (topbarName) topbarName.textContent = subject;
@@ -370,7 +386,13 @@ async function render(feedback = '') {
 
 async function staff(container) {
   const [teachers, groups] = await Promise.all([api('/staff'), list('/classes')]);
-  container.innerHTML = `<div class="staff-workspace"><section class="panel staff-create"><div class="section-heading"><div><span class="eyebrow">Access management</span><h2>Add teacher</h2></div><span class="badge online">Admin only</span></div><p>Invite a teacher with a secure temporary password, then assign only the classes they should manage.</p><form id="staff-form">
+  const activeTeachers = teachers.filter(teacher => teacher.is_active).length;
+  container.innerHTML = `<div class="overview-strip">
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Teacher accounts</span></div><strong>${teachers.length}</strong><small>registered staff profiles</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span><span>Active accounts</span></div><strong>${activeTeachers}</strong><small>can sign in to registers</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Available classes</span></div><strong>${groups.length}</strong><small>ready for assignment</small></article>
+    </div>
+    <div class="staff-workspace"><section class="panel staff-create"><div class="section-heading"><div><span class="eyebrow">Access management</span><h2>Add teacher</h2></div><span class="badge online">Admin only</span></div><p>Invite a teacher with a secure temporary password, then assign only the classes they should manage.</p><form id="staff-form">
     <label>Name<input name="display_name" required maxlength="200"></label>
     <label>Username<input name="username" required minlength="3" pattern="[a-zA-Z0-9_.-]+"></label>
     <label>Temporary password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
@@ -382,16 +404,27 @@ async function staff(container) {
   });
   const target = container.querySelector('#staff-list');
   if (!teachers.length) { target.innerHTML = empty('No teacher accounts yet.'); return; }
-  for (const teacher of teachers) {
+  target.className = 'staff-grid';
+  for (const [idx, teacher] of teachers.entries()) {
     const section = document.createElement('section');
-    section.className = 'panel staff-card';
-    section.innerHTML = `<h3>${escape(teacher.display_name)} <small>(${escape(teacher.username)})</small></h3>
-      <p>${teacher.is_active ? 'Active' : 'Inactive'}</p><form class="assignment-form">
+    section.className = 'staff-card';
+    const teacherInitials = escape(teacher.display_name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase());
+    section.innerHTML = `<div class="staff-card-head">
+        <div class="staff-card-identity">
+          <div class="avatar avatar-tint-${idx % 6}">${teacherInitials}</div>
+          <div><h3>${escape(teacher.display_name)}</h3><small>@${escape(teacher.username)}</small></div>
+        </div>
+        <span class="student-table-photo ${teacher.is_active ? 'ready' : ''}">${teacher.is_active ? 'Active' : 'Inactive'}</span>
+      </div>
+      <form class="assignment-form">
       <fieldset><legend>Assigned classes</legend>${groups.map(group => `<label><input type="checkbox" name="class_id" value="${group.id}" ${teacher.class_ids.includes(group.id) ? 'checked' : ''}> ${escape(className(group))}</label>`).join('') || '<p>No classes yet.</p>'}</fieldset>
       <button type="submit">Save assignments</button>${notice}</form>
-      <form class="password-form"><label>New password<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
-      <button type="submit">Reset password</button>${notice}</form>
-      <button class="account-toggle" type="button">${teacher.is_active ? 'Deactivate' : 'Reactivate'}</button>`;
+      <details class="staff-security">
+        <summary>Account security & status</summary>
+        <form class="password-form"><label>New password<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+        <button type="submit">Reset password</button>${notice}</form>
+        <button class="account-toggle" type="button">${teacher.is_active ? 'Deactivate account' : 'Reactivate account'}</button>
+      </details>`;
     target.append(section);
     const assignments = section.querySelector('.assignment-form');
     assignments.addEventListener('submit', event => {
@@ -517,25 +550,66 @@ async function renderTeacher() {
 }
 
 async function students(container) {
-  const directory = await list('/students', { include_photo: true });
+  const [directory, groups] = await Promise.all([
+    list('/students', { include_photo: true }),
+    list('/classes', { include_roster_count: true }),
+  ]);
+  const rosters = await Promise.all(
+    groups.map(group => api(`/classes/${group.id}/roster`).then(res => [group, res.items || []]).catch(() => [group, []])),
+  );
+  const studentClasses = new Map();
+  for (const [group, items] of rosters) {
+    const label = className(group);
+    for (const item of items) {
+      if (!studentClasses.has(item.id)) studentClasses.set(item.id, []);
+      studentClasses.get(item.id).push(label);
+    }
+  }
   const rows = directory.filter(student => student.is_active);
   const deleted = directory.filter(student => !student.is_active);
   if (!container.isConnected) return;
-  container.innerHTML = `<div class="split student-split">
-    <section class="panel"><div class="section-heading"><h2>Student directory</h2><span id="directory-count" role="status">${rows.length} total</span></div>
-      ${rows.length ? `<label class="directory-search">Find a student<input type="search" id="student-search" placeholder="Name or student ID"></label>
+  const enrolledCount = rows.filter(student => student.face_enrolled).length;
+  const pendingCount = rows.length - enrolledCount;
+  container.innerHTML = `<div class="overview-strip">
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Total students</span></div><strong>${rows.length}</strong><small>in active directory</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span><span>Face enrolled</span></div><strong>${enrolledCount}</strong><small>ready for camera scan</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span><span>Pending photo</span></div><strong>${pendingCount}</strong><small>needs photo upload</small></article>
+    </div>
+    <div class="split student-split">
+    <section class="panel"><div class="section-heading"><h2>Students</h2><span id="directory-count" role="status">${rows.length} profile${rows.length === 1 ? '' : 's'}</span></div>
+      ${rows.length ? `<div class="directory-toolbar">
+        <label class="directory-search"><input type="search" id="student-search" placeholder="Search by name or student ID" aria-label="Search by name or student ID"></label>
+        <select id="student-class-filter" class="directory-filter" aria-label="Filter by class">
+          <option value="">All classes</option>
+          ${groups.map(group => option(className(group), className(group))).join('')}
+          <option value="__unassigned__">Unassigned</option>
+        </select>
+        <select id="student-photo-filter" class="directory-filter" aria-label="Filter by photo enrollment">
+          <option value="">All statuses</option>
+          <option value="enrolled">Enrolled</option>
+          <option value="pending">Pending photo</option>
+        </select>
+      </div>
       <p id="student-no-results" class="empty" hidden>No students match your search.</p>
-      <ul class="rows student-rows">${rows.map(student => `<li>
+      <div class="student-table-head" aria-hidden="true"><span>Student</span><span>Student ID</span><span>Class</span><span>Photo enrollment</span><span>Action</span></div>
+      <ul class="rows student-rows">${rows.map((student, idx) => {
+        const assigned = studentClasses.get(student.id) || [];
+        const classText = assigned.length ? assigned.join(', ') : 'Unassigned';
+        return `<li data-enrolled="${student.face_enrolled ? 'enrolled' : 'pending'}" data-classes="${escape(assigned.join('|') || '__unassigned__')}">
         <div class="student-identity">
-          <div class="avatar"${student.has_photo ? ` data-portrait="${student.id}"` : ''}>${initials(student)}</div>
-          <span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small>
-            <small class="face-state${student.face_enrolled ? ' ready' : ''}">${student.face_enrolled ? 'Face enrolled' : 'No face enrolled'}</small></span>
+          <div class="avatar avatar-tint-${idx % 6}"${student.has_photo ? ` data-portrait="${student.id}"` : ''}>${initials(student)}</div>
+          <span><strong>${escape(fullName(student))}</strong></span>
         </div>
+        <span class="student-table-id">${escape(student.student_number)}</span>
+        <span class="student-table-class"><span class="class-pill${assigned.length ? '' : ' muted'}">${escape(classText)}</span></span>
+        <span class="student-table-photo ${student.face_enrolled ? 'ready' : ''}">${student.face_enrolled ? 'Enrolled' : 'Pending'}</span>
         <div class="actions">
           <button type="button" data-edit="${student.id}">Manage</button>
           ${student.is_active ? `<button type="button" class="enroll-button" data-enroll="${student.id}">Enroll</button>` : ''}
         </div>
-      </li>`).join('')}</ul>` : empty('No active students. Add a student or restore a deleted record.')}
+      </li>`;
+      }).join('')}</ul>
+      <div class="table-footer" id="student-table-footer">${rows.length} of ${rows.length} student${rows.length === 1 ? '' : 's'}</div>` : empty('No active students. Add a student or restore a deleted record.')}
       ${deleted.length ? `<details id="deleted-students" class="deleted-students">
         <summary>Deleted students (${deleted.length})</summary>
         <ul class="rows">${deleted.map(student => `<li>
@@ -547,7 +621,7 @@ async function students(container) {
         </li>`).join('')}</ul>
       </details>` : ''}
     </section>
-    <section class="panel" id="student-editor"><h2>Add student</h2>
+    <section class="panel" id="student-editor"${rows.length ? ' hidden' : ''}><h2>Add student</h2>
       <form>
         <div class="photo-field">
           <div class="avatar" id="student-photo-preview" aria-hidden="true"></div>
@@ -612,23 +686,36 @@ async function students(container) {
   for (const avatar of container.querySelectorAll('[data-portrait]')) observer.observe(avatar);
   disposePage = () => observer.disconnect();
   const search = container.querySelector('#student-search');
+  const classFilter = container.querySelector('#student-class-filter');
+  const photoFilter = container.querySelector('#student-photo-filter');
   if (search) {
     const entries = Array.from(container.querySelectorAll('.student-rows > li'));
     const labels = rows.map(student => `${fullName(student)} ${student.student_number}`.toLowerCase());
     const count = container.querySelector('#directory-count');
+    const footer = container.querySelector('#student-table-footer');
     const emptyResult = container.querySelector('#student-no-results');
-    search.addEventListener('input', () => {
-      const words = search.value.trim().toLowerCase().split(/\s+/);
+    const applyFilter = () => {
+      const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const classMode = classFilter?.value || '';
+      const photoMode = photoFilter?.value || '';
       let visible = 0;
       entries.forEach((entry, index) => {
-        entry.hidden = !words.every(word => labels[index].includes(word));
+        const matchesText = words.every(word => labels[index].includes(word));
+        const matchesClass = !classMode || (entry.dataset.classes || '').split('|').includes(classMode);
+        const matchesPhoto = !photoMode || entry.dataset.enrolled === photoMode;
+        entry.hidden = !(matchesText && matchesClass && matchesPhoto);
         if (!entry.hidden) visible++;
       });
-      count.textContent = visible === rows.length ? `${rows.length} total` : `${visible} of ${rows.length}`;
+      count.textContent = visible === rows.length
+        ? `${rows.length} profile${rows.length === 1 ? '' : 's'}`
+        : `${visible} of ${rows.length}`;
+      if (footer) footer.textContent = `${visible} of ${rows.length} student${rows.length === 1 ? '' : 's'}`;
       emptyResult.hidden = visible !== 0;
-    });
+    };
+    search.addEventListener('input', applyFilter);
+    classFilter?.addEventListener('change', applyFilter);
+    photoFilter?.addEventListener('change', applyFilter);
   }
-  disposePage = () => observer.disconnect();
   let editing;
   let restoring = false;
   let currentStudent;
@@ -641,6 +728,7 @@ async function students(container) {
     if (currentStudent?.has_photo) loadPortrait(placeholder, currentStudent.id);
   }
   function edit(student, restore = false) {
+    editor.hidden = false;
     const keepPhoto = restore && !editing &&
       form.elements.student_number.value.trim() === student.student_number && photo.files.length;
     editing = student?.id;
@@ -652,7 +740,7 @@ async function students(container) {
     form.elements.first_name.value = student?.first_name || '';
     form.elements.last_name.value = student?.last_name || '';
     submit.textContent = restore ? 'Restore student' : student ? 'Save changes' : 'Add student';
-    cancel.hidden = !student;
+    cancel.hidden = !student && !rows.length;
     if (!keepPhoto) {
       photo.value = '';
       photo.setCustomValidity('');
@@ -664,11 +752,12 @@ async function students(container) {
     consent.required = Boolean(photo.files.length);
     consent.closest('label').hidden = !consent.required;
     message(form, '');
-    editor.scrollIntoView({ block: 'nearest' });
-    form.elements.first_name.focus();
+    editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    (student ? form.elements.first_name : form.elements.student_number).focus();
     management.hidden = !student || restore;
     if (!management.hidden) loadManagement(student);
   }
+  app.querySelector('#header-add-student')?.addEventListener('click', () => edit());
   async function loadManagement(student, feedback = '') {
     management.innerHTML = `<div class="section-heading"><h2>Class placement</h2></div>
       <div id="student-placement"><p class="empty">Loading classes…</p></div>
@@ -782,7 +871,10 @@ async function students(container) {
     };
     img.src = url;
   });
-  cancel.addEventListener('click', () => edit());
+  cancel.addEventListener('click', () => {
+    if (!editing && rows.length) { editor.hidden = true; return; }
+    edit();
+  });
   for (const button of container.querySelectorAll('[data-edit]')) {
     button.addEventListener('click', () => edit(rows.find(student => student.id === Number(button.dataset.edit))));
   }
@@ -837,17 +929,30 @@ async function classes(container) {
   ]);
   selection.rosterId = groups.some(group => String(group.id) === selection.rosterId)
     ? selection.rosterId : groups.length ? String(defaultClass(groups)) : '';
-  container.innerHTML = `<div class="split">
-    <section class="panel"><h2>Class roster</h2>
-      ${groups.length ? `<label>Class<select id="roster-class">${classOptions(groups, true)}</select></label>
-        <div id="roster"></div>` : empty('Create a class to begin enrolling students.')}
+  const totalEnrollments = groups.reduce((sum, group) => sum + (group.active_student_count || 0), 0);
+  container.innerHTML = `<div class="overview-strip">
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Total classes</span></div><strong>${groups.length}</strong><small>configured classrooms</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg></span><span>Class enrollments</span></div><strong>${totalEnrollments}</strong><small>across all rosters</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span><span>Active students</span></div><strong>${allStudents.length}</strong><small>available to enroll</small></article>
+    </div>
+    <div class="classes-workspace">
+    <div class="classes-sidebar">
+      <section class="panel"><div class="section-heading"><h2>Classrooms</h2><span>${groups.length} class${groups.length === 1 ? '' : 'es'}</span></div>
+        ${groups.length ? `<div class="class-cards" id="class-cards">${groups.map(group => `<button type="button" class="class-card" data-class-id="${group.id}" aria-pressed="${String(group.id) === selection.rosterId}">
+          <span class="class-card-info"><strong>${escape(group.name)}</strong><small>${escape(group.section ? `Section ${group.section}` : 'General section')}</small></span>
+          <span class="class-card-count">${group.active_student_count} student${group.active_student_count === 1 ? '' : 's'}</span>
+        </button>`).join('')}</div>` : empty('Create a class to begin enrolling students.')}
+      </section>
+      <section class="panel" style="margin-top: 1rem;"><div class="section-heading"><h2>Create class</h2><span>New room</span></div><form id="create-class">
+        <label>Class name<input name="name" maxlength="255" placeholder="e.g. Class 10" required></label>
+        <label>Section <span class="optional">optional</span><input name="section" maxlength="100" placeholder="e.g. A"></label>
+        <button type="submit" class="primary">Create class</button>
+        ${notice}
+      </form></section>
+    </div>
+    <section class="panel"><div class="section-heading"><div><span class="eyebrow">Active roster</span><h2 id="roster-title">Class roster</h2></div><select id="roster-class" style="width: auto; min-width: 12rem;">${classOptions(groups, true)}</select></div>
+      ${groups.length ? `<div id="roster"></div>` : empty('Select or create a class to manage its students.')}
     </section>
-    <section class="panel"><h2>Create class</h2><form id="create-class">
-      <label>Class name<input name="name" maxlength="255" required></label>
-      <label>Section <span class="optional">optional</span><input name="section" maxlength="100"></label>
-      <button type="submit" class="primary">Create class</button>
-      ${notice}
-    </form></section>
   </div>`;
   bindForm(container.querySelector('#create-class'), async body => {
     if (!body.name.trim()) throw new Error('Enter a class name.');
@@ -858,22 +963,38 @@ async function classes(container) {
   if (!groups.length) return;
   const picker = container.querySelector('#roster-class');
   const roster = container.querySelector('#roster');
+  const rosterTitle = container.querySelector('#roster-title');
+  const classCards = container.querySelectorAll('#class-cards .class-card');
   picker.value = selection.rosterId;
+  for (const card of classCards) {
+    card.addEventListener('click', () => {
+      picker.value = card.dataset.classId;
+      loadRoster();
+    });
+  }
   async function loadRoster(feedback = '') {
     const id = picker.value;
     selection.rosterId = id;
+    for (const card of classCards) card.setAttribute('aria-pressed', String(card.dataset.classId === id));
+    const activeGroup = groups.find(group => String(group.id) === id);
+    if (rosterTitle && activeGroup) rosterTitle.textContent = className(activeGroup);
     roster.innerHTML = empty('Loading roster…');
     try {
       const { items } = await api(`/classes/${id}/roster`);
       if (picker.value !== id || !container.isConnected) return;
       groups.find(group => String(group.id) === id).active_student_count = items.length;
+      for (const card of classCards) {
+        if (card.dataset.classId === id) {
+          card.querySelector('.class-card-count').textContent = `${items.length} student${items.length === 1 ? '' : 's'}`;
+        }
+      }
       picker.innerHTML = classOptions(groups, true);
       picker.value = id;
       const enrolled = new Set(items.map(student => student.id));
       const candidates = allStudents.filter(student => student.is_active && !enrolled.has(student.id));
       roster.innerHTML = `
-        ${items.length ? `<ul class="rows">${items.map(student =>
-          `<li><span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small></span></li>`).join('')}</ul>`
+        ${items.length ? `<ul class="rows">${items.map((student, idx) =>
+          `<li class="roster-row-item"><div class="roster-student-left"><div class="avatar avatar-tint-${idx % 6}">${initials(student)}</div><span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small></span></div><span class="student-table-photo ${student.face_enrolled ? 'ready' : ''}">${student.face_enrolled ? 'Enrolled' : 'Pending'}</span></li>`).join('')}</ul>`
           : empty('This class has no students yet.')}
         ${candidates.length ? `<form class="enroll-form">
           <label>Student to enroll<select name="student_id" required>
@@ -924,7 +1045,7 @@ async function attendance(container) {
   }
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
-  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>CHECKING SYSTEM</span></span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">Start smart attendance <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual"><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><strong id="dashboard-health-symbol">…</strong><span>OVERALL HEALTH</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption" id="dashboard-health-details"><i></i> Checking API and dependencies</small></div></section><div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>${String(groups.length).padStart(2, '0')}</strong><small>available today</small></article><article><span>Register status</span><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
+  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><strong id="dashboard-health-symbol">…</strong><span>System health</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Register status</span></div><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
         <label>Class<select id="attendance-class">${classOptions(groups, true)}</select></label>
@@ -936,7 +1057,7 @@ async function attendance(container) {
     <div class="attendance-detail">
       <section class="panel" id="register" aria-label="Class register"></section>
       <section id="automatic-controls" class="panel automatic-controls" hidden>
-        <div class="section-heading"><h2>Camera attendance</h2><span id="automatic-badge" class="badge" hidden></span></div>
+        <div class="section-heading"><h2>Camera health</h2><span id="automatic-badge" class="badge" hidden></span></div>
         <div class="camera-visual">
           <img id="attendance-camera-preview" alt="" hidden>
           <span class="camera-lens" aria-hidden="true"></span>
@@ -995,15 +1116,19 @@ async function attendance(container) {
       dashboardHealthLabel.classList.toggle('degraded', !healthy);
       dashboardHealthSymbol.textContent = healthy ? 'OK' : '!';
       dashboardHealthRing.setAttribute('aria-label', `Overall system health: ${health.status}`);
-      dashboardHealthDetails.innerHTML = `<i></i> ${['database', 'redis', 'ai']
-        .map(name => `${escape(name)}: ${escape(services[name]?.status || 'unknown')}`).join(' · ')}`;
+      if (dashboardHealthDetails) {
+        dashboardHealthDetails.innerHTML = `<i></i> ${['database', 'redis', 'ai']
+          .map(name => `${escape(name)}: ${escape(services[name]?.status || 'unknown')}`).join(' · ')}`;
+      }
     } catch (error) {
       if (!container.isConnected) return;
       dashboardHealthLabel.querySelector('span').textContent = 'UNKNOWN';
       dashboardHealthLabel.classList.add('degraded');
       dashboardHealthSymbol.textContent = '?';
       dashboardHealthRing.setAttribute('aria-label', 'System health unavailable');
-      dashboardHealthDetails.textContent = `Unable to check system health: ${error.message}`;
+      if (dashboardHealthDetails) {
+        dashboardHealthDetails.textContent = `Unable to check system health: ${error.message}`;
+      }
     }
   }
   updateDashboardHealth();
@@ -1164,7 +1289,7 @@ async function attendance(container) {
         return;
       }
       register.innerHTML = `<form>
-        <div class="register-title"><h2>Class register</h2><div class="mark-progress">
+        <div class="register-title"><h2>Today’s classes</h2><div class="mark-progress">
           <p id="mark-count"></p><progress id="register-progress" max="${roster.length}" value="0" aria-label="Attendance marks completed"></progress>
         </div></div>
         <div class="register-head" aria-hidden="true"><span>Student</span><span>Attendance status</span></div>
@@ -1295,17 +1420,24 @@ async function cameras(container, version) {
   if (version !== pageVersion) return;
   selection.cameraId = cameras.some(camera => String(camera.id) === selection.cameraId)
     ? selection.cameraId : String(cameras[0]?.id ?? '');
-  container.innerHTML = `<div class="split camera-split">
-    <section class="panel"><h2>Live preview</h2>
+  const selectedCamera = cameras.find(camera => String(camera.id) === selection.cameraId) || cameras[0];
+  container.innerHTML = `<div class="overview-strip">
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg></span><span>Configured cameras</span></div><strong>${cameras.length}</strong><small>registered video feeds</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg></span><span>Active feed</span></div><strong id="camera-kpi-name">${escape(selectedCamera ? selectedCamera.name : 'None')}</strong><small id="camera-kpi-type">${escape(selectedCamera ? selectedCamera.camera_type.toUpperCase() : 'Add a camera')}</small></article>
+      <article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><span>Stream status</span></div><strong id="camera-kpi-status">${cameras.length ? 'Checking' : 'Idle'}</strong><small>live connection health</small></article>
+    </div>
+    <div class="split camera-split">
+    <section class="panel camera-stage"><div class="section-heading"><h2>Live preview</h2><span>${cameras.length} device${cameras.length === 1 ? '' : 's'}</span></div>
       ${cameras.length ? `<div class="camera-toolbar">
         <label>Camera<select id="camera-picker">${cameras.map(camera => option(camera.id, camera.name)).join('')}</select></label>
         <span id="camera-state" class="badge">Checking</span>
       </div>
       <div class="preview"><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
-      <div class="actions camera-controls"><button id="camera-connection" type="button" disabled>Connect</button>${notice}</div>`
+      <div class="actions camera-controls"><button id="camera-connection" type="button" class="primary" disabled>Connect</button>${notice}</div>
+      <div class="camera-feed-list" id="camera-feed-list">${cameras.map(camera => `<button type="button" class="camera-feed-card" data-cam-id="${camera.id}" aria-pressed="${String(camera.id) === selection.cameraId}"><span><strong>${escape(camera.name)}</strong><small>${escape(camera.camera_type.toUpperCase())} · ${escape(camera.stream_url || 'Local device')}</small></span><span class="class-pill">${String(camera.id) === selection.cameraId ? 'Selected' : 'Switch'}</span></button>`).join('')}</div>`
       : empty('Add a webcam or a network camera stream to view its feed.')}
     </section>
-    <section class="panel"><h2>Add camera</h2><form id="camera-form">
+    <section class="panel"><div class="section-heading"><h2>Add camera</h2><span>Video input</span></div><form id="camera-form">
       <label>Name<input name="name" required maxlength="255"></label>
       <label>Source<select name="camera_type">
         <option value="webcam">Laptop webcam or USB camera</option>
@@ -1450,7 +1582,18 @@ async function cameras(container, version) {
   const connection = panel.querySelector('#camera-connection');
   const status = panel.querySelector('#preview-status');
   const image = panel.querySelector('#preview-image');
+  const kpiName = container.querySelector('#camera-kpi-name');
+  const kpiType = container.querySelector('#camera-kpi-type');
+  const kpiStatus = container.querySelector('#camera-kpi-status');
+  const feedCards = panel.querySelectorAll('#camera-feed-list .camera-feed-card');
   picker.value = selection.cameraId;
+  for (const card of feedCards) {
+    card.addEventListener('click', () => {
+      picker.value = card.dataset.camId;
+      message(panel, '');
+      refreshCamera();
+    });
+  }
   let online = false;
   let healthVersion = 0;
 
@@ -1499,6 +1642,12 @@ async function cameras(container, version) {
     const id = picker.value;
     const version = ++healthVersion;
     selection.cameraId = id;
+    for (const card of feedCards) {
+      const active = card.dataset.camId === id;
+      card.setAttribute('aria-pressed', String(active));
+      const pill = card.querySelector('.class-pill');
+      if (pill) pill.textContent = active ? 'Selected' : 'Switch';
+    }
     disposePage();
     image.hidden = true;
     image.removeAttribute('src');
@@ -1506,13 +1655,19 @@ async function cameras(container, version) {
     status.textContent = 'Checking connection…';
     badge.textContent = 'Checking';
     badge.classList.remove('online');
+    const activeCam = cameras.find(camera => String(camera.id) === id);
+    if (kpiName && activeCam) kpiName.textContent = activeCam.name;
+    if (kpiType && activeCam) kpiType.textContent = activeCam.camera_type.toUpperCase();
+    if (kpiStatus) kpiStatus.textContent = 'Checking';
     delete connection.dataset.action;
     connection.disabled = true;
     try {
       const health = await api(`/cameras/${id}/health`);
       if (version !== healthVersion || !panel.isConnected) return;
       online = Boolean(health.active_connection || health.connected);
-      badge.textContent = health.connected ? 'Online' : online ? 'Waiting for frames' : 'Offline';
+      const label = health.connected ? 'Online' : online ? 'Waiting for frames' : 'Offline';
+      badge.textContent = label;
+      if (kpiStatus) kpiStatus.textContent = label;
       badge.classList.toggle('online', Boolean(health.connected));
       connection.textContent = online ? 'Disconnect' : 'Connect';
       connection.dataset.action = online ? 'disconnect' : 'connect';
@@ -1522,6 +1677,7 @@ async function cameras(container, version) {
     } catch (error) {
       if (version !== healthVersion || !panel.isConnected) return;
       badge.textContent = 'Unavailable';
+      if (kpiStatus) kpiStatus.textContent = 'Unavailable';
       status.textContent = error.message;
       connection.textContent = 'Retry';
       connection.disabled = false;
