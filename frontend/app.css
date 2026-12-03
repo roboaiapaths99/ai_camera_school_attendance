@@ -740,6 +740,18 @@ body { background: var(--attendo-canvas); color: var(--attendo-ink); }
 .overview-strip article { border-radius: 0; }
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } .app-bar { position: sticky; height: auto; padding: .8rem 1rem; } .app-bar nav { margin-top: .8rem; } .app-bar nav::before { display: none; } .app-bar nav a { min-height: 42px; font-size: .8rem; } .workspace { padding-inline: 1.25rem; } .workspace-topbar { margin-inline: -1.25rem; padding-inline: 1.25rem; } }
 
+.system-status-button { min-height: 44px; padding: .65rem .9rem; border: 1px solid var(--attendo-line); border-radius: 2px; background: var(--attendo-canvas); color: var(--attendo-ink); font-size: .8rem; font-weight: 700; }
+.system-health-dialog { width: min(34rem, calc(100vw - 2rem)); max-width: none; padding: 1.25rem; border: 1px solid var(--attendo-line); background: var(--attendo-canvas); color: var(--attendo-ink); box-shadow: 0 1rem 3rem #11111333; }
+.system-health-dialog::backdrop { background: #11111388; }
+.system-health-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.system-health-heading h2 { margin: 0; }
+.system-health-heading button { padding: .55rem .8rem; }
+.system-health-items { margin: 1rem 0 0; padding: 0; list-style: none; }
+.system-health-items li { display: grid; grid-template-columns: 1fr auto; gap: .3rem .8rem; padding: .8rem 0; border-top: 1px solid var(--attendo-line); }
+.system-health-items li small { grid-column: 1 / -1; color: var(--attendo-muted); }
+.system-live.degraded i, .signal-caption.setup i { background: #ff735f; }
+.system-live.setup i { background: #ffd365; }
+
 /* Highest-precedence visual tokens. */
 :root { font-family: "Trebuchet MS", "Segoe UI", sans-serif !important; }
 body, button, .button, input, select, textarea { font-family: "Trebuchet MS", "Segoe UI", sans-serif !important; }

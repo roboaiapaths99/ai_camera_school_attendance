@@ -3,13 +3,15 @@ Pydantic schemas for API requests and responses.
 """
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 from enum import Enum
+from urllib.parse import urlsplit, urlunsplit
 
 
 class CameraTypeSchema(str, Enum):
     """Camera types."""
     RTSP = "rtsp"
+    HTTP_MJPEG = "http_mjpeg"
     WEBCAM = "webcam"
     ONVIF = "onvif"
     NVR = "nvr"
@@ -21,6 +23,15 @@ class CameraStatusSchema(str, Enum):
     ACTIVE = "active"
     INACTIVE = "inactive"
     ERROR = "error"
+
+
+def public_stream_url(value: str) -> str:
+    """Remove URL user info, query and fragment from serialized camera settings."""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return ""
+    return urlunsplit(parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1], query="", fragment=""))
 
 
 class CameraBase(BaseModel):
@@ -58,6 +69,10 @@ class CameraResponse(CameraBase):
     created_at: datetime
     updated_at: datetime
     
+    @field_serializer("stream_url")
+    def serialize_stream_url(self, value: str) -> str:
+        return public_stream_url(value)
+
     class Config:
         from_attributes = True
 

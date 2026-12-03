@@ -13,9 +13,8 @@ from sqlalchemy import select
 
 from app.api.v1 import automatic_attendance, production_api
 from app.auth import issue_token
-from app.database import _matches
 from app.main import create_app
-from app.models.models import AttendanceRecord, AuditLog
+from app.models.models import AuditLog
 
 
 @pytest.mark.asyncio
@@ -144,11 +143,4 @@ async def test_clear_daily_marks_materializes_session_ids_before_delete(monkeypa
     assert result == {"cleared": 0}
     db.scalars.assert_awaited_once()
     delete_statement = db.execute.await_args.args[0]
-    assert _matches(
-        AttendanceRecord(class_id=1, session_id="daily-session"),
-        delete_statement.whereclause,
-    )
-    assert not _matches(
-        AttendanceRecord(class_id=1, session_id="other-session"),
-        delete_statement.whereclause,
-    )
+    assert delete_statement.compile().params == {"class_id_1": 1, "session_id_1": ["daily-session"]}

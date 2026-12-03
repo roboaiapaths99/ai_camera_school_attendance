@@ -7,7 +7,7 @@ services:
     environment:
       MONGO_INITDB_DATABASE: attendance_db
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -20,11 +20,12 @@ services:
 
   # Redis Cache
   redis:
+    profiles: ["redis"]
     image: redis:7-alpine
     container_name: attendance_redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -48,21 +49,21 @@ services:
       DB_HOST: mongodb
       DB_PORT: 27017
       DB_NAME: attendance_db
+      REDIS_MODE: ${REDIS_MODE:-disabled}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_DB: 0
       LOG_LEVEL: INFO
       LOG_FORMAT: json
       CLOUD_SYNC_ENABLED: "false"
-      # Set these to mounted *_FILE paths when using Docker secrets.
-      AUTH_SECRET_FILE: /run/secrets/auth_secret
-      FACE_EMBEDDING_KEY_FILE: /run/secrets/face_embedding_key
+      AUTH_USERNAME: ${AUTH_USERNAME:-}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      FACE_EMBEDDING_KEY: ${FACE_EMBEDDING_KEY:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       mongodb:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live', timeout=3)"]

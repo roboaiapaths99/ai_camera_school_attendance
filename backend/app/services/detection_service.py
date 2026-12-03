@@ -106,8 +106,7 @@ class DetectionService:
             query = query.where(Detection.timestamp >= cutoff_time)
             
             # Get total count
-            count_result = await self.db.execute(query)
-            total = len(count_result.scalars().all())
+            total = await self.db.scalar(query.with_only_columns(func.count(), maintain_column_froms=True))
             
             # Get paginated results
             result = await self.db.execute(

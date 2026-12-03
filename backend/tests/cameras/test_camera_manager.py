@@ -57,6 +57,7 @@ async def test_camera_connection_manager_connect_success(camera_config):
         assert result is True
         mock_rtsp.assert_called_once()
         mock_camera.connect.assert_called_once()
+        await manager.disconnect()
 
 
 @pytest.mark.asyncio
@@ -85,6 +86,7 @@ async def test_webcam_camera_uses_opencv_camera_manager():
         assert result is True
         mock_camera_class.assert_called_once_with(config)
         mock_camera.connect.assert_called_once()
+        await manager.disconnect()
 
 
 @pytest.mark.asyncio
@@ -126,6 +128,7 @@ async def test_camera_lifecycle_states(camera_config):
         # Verify state transitions
         assert mock_camera.health.state == CameraState.ONLINE
         assert mock_camera.health.connected is True
+        await manager.disconnect()
 
 
 @pytest.mark.asyncio
@@ -173,6 +176,7 @@ async def test_camera_get_health(camera_config):
         assert health.connected is True
         assert health.frames_captured == 100
         assert health.frames_dropped == 5
+        await manager.disconnect()
 
 
 @pytest.mark.asyncio
@@ -198,6 +202,7 @@ async def test_camera_reconnect_behavior(camera_config):
         
         # Initial connection should succeed
         assert result is True
+        await manager.disconnect()
 
 
 @pytest.mark.asyncio
@@ -256,11 +261,8 @@ async def test_camera_offline_state(camera_config):
 
 
 @pytest.mark.asyncio
-async def test_unsupported_camera_type():
-    """Test error handling for unsupported camera types."""
-    from app.cameras.base_camera import CameraType
-    
-    # Create config with HTTP_MJPEG (not yet implemented)
+async def test_http_mjpeg_camera_uses_opencv_camera_manager():
+    """HTTP/MJPEG network streams use the shared frame pipeline."""
     config = CameraConfig(
         camera_id=1,
         name="Test",
@@ -268,9 +270,17 @@ async def test_unsupported_camera_type():
         stream_url="http://example.com/stream.mjpg",
         retry_on_error=False,
     )
-    
-    manager = CameraConnectionManager(config)
-    result = await manager.connect()
-    
-    # Should fail gracefully for unsupported type
-    assert result is False
+    with patch('app.cameras.camera_manager.RTSPCamera') as mock_camera_class:
+        mock_camera = AsyncMock()
+        mock_camera.connect.return_value = True
+        mock_camera.connected = True
+        mock_camera.health = CameraHealth(state=CameraState.ONLINE, connected=True)
+        mock_camera_class.return_value = mock_camera
+
+        manager = CameraConnectionManager(config)
+        result = await manager.connect()
+
+        assert result is True
+        mock_camera_class.assert_called_once_with(config)
+        mock_camera.connect.assert_called_once()
+        await manager.disconnect()

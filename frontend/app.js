@@ -1,4 +1,4 @@
-const host = location.port === '3000' ? 'http://127.0.0.1:8000' : '';
+const host = location.port === '3000' ? 'http://127.0.0.1:8001' : '';
 const app = document.querySelector('#app');
 const pages = {
   attendance: { label: 'Overview', title: 'Overview', description: 'Daily activity across your classrooms.' },
@@ -47,8 +47,27 @@ function today() {
     .map(part => String(part).padStart(2, '0')).join('-');
 }
 
+function dateLabels(value) {
+  const date = new Date(`${value}T12:00:00`);
+  return {
+    weekday: new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(date).toUpperCase(),
+    long: new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric' }).format(date).toUpperCase(),
+    short: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date).toUpperCase(),
+  };
+}
+
+function updateOverviewDate(value) {
+  if (!value) return;
+  const labels = dateLabels(value);
+  const eyebrow = app.querySelector('.overview-eyebrow');
+  const button = app.querySelector('#overview-date-button span');
+  if (eyebrow) eyebrow.textContent = `${labels.weekday}, ${labels.long}`;
+  if (button) button.textContent = labels.short;
+}
+
 async function api(path, { method = 'GET', body, signal } = {}) {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const requestToken = token;
+  const headers = requestToken ? { Authorization: `Bearer ${requestToken}` } : {};
   const multipart = body instanceof FormData;
   if (body && !multipart) headers['Content-Type'] = 'application/json';
   const response = await fetch(host + '/api/v1' + path, {
@@ -59,7 +78,7 @@ async function api(path, { method = 'GET', body, signal } = {}) {
     return response.headers.get('content-type')?.startsWith('image/') ? response.blob() : response.json();
   }
   const error = await response.json().catch(() => ({}));
-  if (response.status === 401 && path !== '/auth/token') signOut();
+  if (response.status === 401 && path !== '/auth/token' && token === requestToken) signOut();
   throw new Error(typeof error.detail === 'string' ? error.detail : `Request failed (${response.status}).`);
 }
 
@@ -221,7 +240,7 @@ function login() {
 function currentPage() {
   const aliases = { 'students/enroll': 'students', 'cameras/add': 'cameras', 'attendance/session': 'attendance' };
   const path = (location.hash.slice(1) || location.pathname).replace(/^\/+|\/+$/g, '');
-  return Object.hasOwn(pages, path) ? path : aliases[path] || 'attendance';
+  return Object.prototype.hasOwnProperty.call(pages, path) ? path : aliases[path] || 'attendance';
 }
 
 async function render(feedback = '') {
@@ -231,14 +250,31 @@ async function render(feedback = '') {
   if (!token) return login();
 
   let identity;
-  try { identity = await api('/auth/me'); } catch { return; }
+  try {
+    identity = await api('/auth/me');
+  } catch (error) {
+    if (version !== pageVersion || !token) return;
+    app.innerHTML = `<main class="login"><div class="login-card">
+      ${logo()}
+      <h1>Connection interrupted</h1>
+      <p role="alert">Could not verify your session: ${escape(error.message)}</p>
+      <div class="actions">
+        <button id="retry-session" type="button" class="primary">Try again</button>
+        <button id="sign-out" type="button">Sign out</button>
+      </div>
+    </div></main>`;
+    app.querySelector('#retry-session').addEventListener('click', () => render());
+    app.querySelector('#sign-out').addEventListener('click', signOut);
+    return;
+  }
   if (version !== pageVersion) return;
   if (identity.role === 'teacher_staff') return renderTeacher();
 
   const key = currentPage();
   const page = pages[key];
+  const overviewDate = dateLabels(selection.day || today());
   const overviewHeader = key === 'attendance'
-    ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">MONDAY, 1 DECEMBER</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button class="overview-date" type="button"><span>DEC 1, 2026</span><b aria-hidden="true">▣</b></button></header>`
+    ? `<header class="page-title overview-title"><div><span class="overview-eyebrow">${overviewDate.weekday}, ${overviewDate.long}</span><h1><span class="overview-greeting">Hey,</span><span class="overview-wordmark"><img class="overview-technula" src="/assets/technula-wordmark-hd.png" alt="TECHNULA"></span></h1><p>Here’s what’s happening across your classrooms today.</p></div><button id="overview-date-button" class="overview-date" type="button" aria-label="Choose attendance date"><span>${overviewDate.short}</span><b aria-hidden="true">▣</b></button></header>`
     : `<header class="page-title"><h1>${page.title || page.label}</h1><p>${page.description}</p></header>`;
   app.innerHTML = `<div class="layout" data-page="${key}">
     <header class="app-bar">
@@ -255,15 +291,43 @@ async function render(feedback = '') {
     </header>
     <main class="workspace">
       <div class="workspace-topbar">
-        <label class="global-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search students, classes, teachers…" aria-label="Search students, classes, and teachers"><kbd>⌘ K</kbd></label>
-        <div class="topbar-actions"><button type="button" class="notification-button" aria-label="Notifications"><img class="notification-logo" src="/assets/classroom-signal-logo-hd.png" alt=""><i></i></button><div class="topbar-profile"><span id="topbar-initials">AD</span><span><strong id="topbar-name">Administrator</strong><small>Administrator</small></span><b>⌄</b></div></div>
+        <label class="global-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Jump to students, classes, cameras, or teachers…" aria-label="Jump to dashboard section"><kbd>Ctrl/⌘ K</kbd></label>
+        <div class="topbar-actions"><button type="button" id="system-health-button" class="system-status-button">System status</button><div class="topbar-profile"><span id="topbar-initials">AD</span><span><strong id="topbar-name">Administrator</strong><small>Administrator</small></span><b>⌄</b></div></div>
       </div>
       ${overviewHeader}
       <p id="page-feedback" class="notice" role="status">${escape(feedback)}</p>
       <div id="page-content" aria-busy="true"><p class="empty">Loading…</p></div>
     </main>
   </div>`;
+  app.insertAdjacentHTML('beforeend', `<dialog id="system-health-dialog" class="system-health-dialog" aria-labelledby="system-health-title">
+    <div class="system-health-heading"><h2 id="system-health-title">System health</h2><button type="button" data-close-health>Close</button></div>
+    <div id="system-health-results" role="status" aria-live="polite"><p class="empty">Open this panel to check services.</p></div>
+  </dialog>`);
   app.querySelector('#sign-out').addEventListener('click', signOut);
+  app.querySelector('#overview-date-button')?.addEventListener('click', () => {
+    const dateInput = app.querySelector('#attendance-day');
+    if (!dateInput) return;
+    dateInput.focus();
+    if (typeof dateInput.showPicker === 'function') {
+      try { dateInput.showPicker(); } catch { /* The focused date field remains editable. */ }
+    }
+  });
+  const healthDialog = app.querySelector('#system-health-dialog');
+  const healthResults = healthDialog.querySelector('#system-health-results');
+  healthDialog.querySelector('[data-close-health]').addEventListener('click', () => healthDialog.close());
+  app.querySelector('#system-health-button').addEventListener('click', async () => {
+    healthDialog.showModal();
+    healthResults.innerHTML = '<p class="empty">Checking API, database, Redis, and AI status…</p>';
+    try {
+      const health = await api('/system-health');
+      const services = Object.entries(health.services || {});
+      healthResults.innerHTML = `<p>Overall status: <strong>${escape(health.status)}</strong></p>
+        <ul class="system-health-items">${services.map(([name, service]) =>
+          `<li><strong>${escape(name)}</strong><span>${escape(service.status || 'unknown')}</span><small>${escape(service.details || 'No details reported.')}</small></li>`).join('')}</ul>`;
+    } catch (error) {
+      healthResults.innerHTML = `<p role="alert">${escape(error.message)}</p>`;
+    }
+  });
   const globalSearch = app.querySelector('.global-search input');
   globalSearch?.addEventListener('keydown', event => {
     if (event.key !== 'Enter') return;
@@ -282,15 +346,15 @@ async function render(feedback = '') {
     accountMenu.open = false;
     accountMenu.querySelector('summary').focus();
   });
-  api('/auth/me').then(({ subject }) => {
-    if (!accountName.isConnected) return;
+  {
+    const { subject } = identity;
     accountName.textContent = subject;
     accountInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
     const topbarName = app.querySelector('#topbar-name');
     const topbarInitials = app.querySelector('#topbar-initials');
     if (topbarName) topbarName.textContent = subject;
     if (topbarInitials) topbarInitials.textContent = Array.from(subject).slice(0, 2).join('').toUpperCase();
-  }).catch(() => {});
+  }
   const content = app.querySelector('#page-content');
   try {
     await { attendance, students, classes, cameras, staff }[key](content, version);
@@ -374,21 +438,12 @@ async function renderTeacher() {
     const refresh = content.querySelector('#teacher-refresh');
     day.value = today();
     let requestId = 0;
-    let currentStudents = [];
     let dirty = false;
     const statuses = { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late' };
     const summaryCard = (key, label, count, tone) => `<article class="teacher-stat ${tone}"><span>${label}</span><strong>${count}</strong><small>${key === 'UNMARKED' ? 'Needs review' : 'Recorded today'}</small></article>`;
     function renderSummary(students) {
       const counts = students.reduce((result, student) => { result[student.mark || 'UNMARKED']++; return result; }, { PRESENT: 0, ABSENT: 0, LATE: 0, UNMARKED: 0 });
       summary.innerHTML = summaryCard('TOTAL', 'Class roster', students.length, 'total') + summaryCard('PRESENT', 'Present', counts.PRESENT, 'present') + summaryCard('ABSENT', 'Absent', counts.ABSENT, 'absent') + summaryCard('LATE', 'Late', counts.LATE, 'late') + summaryCard('UNMARKED', 'Unmarked', counts.UNMARKED, 'unmarked');
-    }
-    function csv(students, classLabel, selectedDay) {
-      const rows = [['Date', 'Class', 'Student ID', 'Student', 'Status'], ...students.map(student => [selectedDay, classLabel, student.student_number, student.name, statuses[student.mark] || 'Unmarked'])];
-      const body = rows.map(row => row.map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n');
-      const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob(['\uFEFF', body], { type: 'text/csv' })); link.download = `attendance-${group.value}-${selectedDay}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 500);
-    }
-    function setAll(value) {
-      register.querySelectorAll('select[data-can-mark="true"]').forEach(select => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
     }
     const beforeUnload = event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', beforeUnload);
@@ -401,14 +456,56 @@ async function renderTeacher() {
       try {
         const result = await api(`/teacher/classes/${classId}/attendance/${selectedDay}`);
         if (current !== requestId || !register.isConnected) return;
-        currentStudents = result.students; renderSummary(currentStudents);
-        register.innerHTML = `<div class="register-title"><div><span class="eyebrow">${escape(group.selectedOptions[0]?.textContent || 'Class register')}</span><h2>Attendance register</h2></div><div class="register-tools"><button type="button" id="teacher-export">Export CSV</button><button type="button" id="teacher-all-present">Mark all present</button><button type="button" id="teacher-all-absent">Mark all absent</button></div></div><div class="teacher-search-row"><label class="teacher-search">Search roster<input type="search" id="teacher-search" placeholder="Name or student ID"></label><span class="register-date">${escape(selectedDay)} <b>·</b> manual register</span></div><form id="teacher-marks"><div class="teacher-table-head"><span>Student</span><span>Attendance status</span></div><ul class="teacher-roster">${result.students.map(student => `<li data-student-row data-search="${escape(`${student.name} ${student.student_number}`.toLowerCase())}"><div class="teacher-student"><span class="avatar">${escape(student.name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase())}</span><span><strong>${escape(student.name)}</strong><small>${escape(student.student_number)}${student.can_mark ? '' : ' · not enrolled'}</small></span></div><select name="${student.id}" data-can-mark="${student.can_mark}" ${student.can_mark ? '' : 'disabled'}><option value="">Unmarked</option>${Object.entries(statuses).map(([value, label]) => `<option value="${value}" ${student.mark === value ? 'selected' : ''}>${label}</option>`).join('')}</select></li>`).join('') || '<li class="empty">No students enrolled.</li>'}</ul><div class="teacher-savebar"><span data-teacher-status>${notice}</span><button class="primary" type="submit" disabled>Save changes</button></div></form>`;
-        const form = register.querySelector('#teacher-marks'); const submit = form.querySelector('[type=submit]'); const initial = Object.fromEntries(result.students.map(student => [student.id, student.mark || '']));
-        const updateState = () => { const values = Object.fromEntries(new FormData(form)); dirty = Object.entries(values).some(([id, value]) => value !== initial[id]); submit.disabled = !dirty; renderSummary(result.students.map(student => ({ ...student, mark: values[student.id] || '' }))); };
+        renderSummary(result.students);
+        register.innerHTML = `<div class="register-title"><div><span class="eyebrow">${escape(group.selectedOptions[0]?.textContent || 'Class register')}</span><h2>Attendance register</h2></div><div class="register-tools"><button type="button" id="teacher-export">Export CSV</button><button type="button" id="teacher-all-present">Mark all present</button><button type="button" id="teacher-all-absent">Mark all absent</button></div></div><div class="teacher-search-row"><label class="teacher-search">Search roster<input type="search" id="teacher-search" placeholder="Name or student ID"></label><span class="register-date">${escape(selectedDay)} <b>·</b> manual register</span></div><form id="teacher-marks"><div class="teacher-table-head"><span>Student</span><span>Attendance status</span></div><ul class="teacher-roster">${result.students.map(student => `<li data-student-row data-search="${escape(`${student.name} ${student.student_number}`.toLowerCase())}"><div class="teacher-student"><span class="avatar">${escape(student.name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase())}</span><span><strong>${escape(student.name)}</strong><small>${escape(student.student_number)}${student.can_mark ? '' : ' · not enrolled'}</small></span></div><select name="${student.id}" data-can-mark="${student.can_mark}" ${student.can_mark ? '' : 'disabled'}><option value="" ${student.mark ? 'disabled' : ''}>Unmarked</option>${Object.entries(statuses).map(([value, label]) => `<option value="${value}" ${student.mark === value ? 'selected' : ''}>${label}</option>`).join('')}</select></li>`).join('') || '<li class="empty">No students enrolled.</li>'}</ul><div class="teacher-savebar"><span data-teacher-status>${notice}</span><button class="primary" type="submit" disabled>Save changes</button></div></form>`;
+        const form = register.querySelector('#teacher-marks');
+        const submit = form.querySelector('[type=submit]');
+        const fields = [...form.querySelectorAll('select:enabled')];
+        const initial = Object.fromEntries(result.students.map(student => [student.id, student.mark || '']));
+        const changes = values => Object.fromEntries(
+          Object.entries(values).filter(([id, value]) => value && value !== initial[id]),
+        );
+        const updateState = () => {
+          const values = Object.fromEntries(new FormData(form));
+          dirty = Object.keys(changes(values)).length > 0;
+          submit.disabled = !dirty;
+          renderSummary(result.students.map(student => ({ ...student, mark: values[student.id] ?? initial[student.id] })));
+        };
+        const setAll = mark => {
+          fields.forEach(field => { field.value = mark; });
+          updateState();
+        };
         form.addEventListener('change', updateState);
-        register.querySelector('#teacher-search').addEventListener('input', event => { const query = event.target.value.trim().toLowerCase(); register.querySelectorAll('[data-student-row]').forEach(row => { row.hidden = query && !row.dataset.search.includes(query); }); });
-        register.querySelector('#teacher-all-present').onclick = () => setAll('PRESENT'); register.querySelector('#teacher-all-absent').onclick = () => setAll('ABSENT'); register.querySelector('#teacher-export').onclick = () => csv(currentStudents, group.selectedOptions[0]?.textContent || '', selectedDay);
-        bindForm(form, async body => { const marks = Object.fromEntries(Object.entries(body).filter(([id, value]) => value && value !== initial[id])); if (!Object.keys(marks).length) return; await api(`/teacher/classes/${classId}/attendance/${selectedDay}`, { method: 'PUT', body: { marks } }); Object.assign(initial, marks); dirty = false; updateState(); message(form, 'Attendance saved and audit logged.'); });
+        register.querySelector('#teacher-search').addEventListener('input', event => {
+          const query = event.target.value.trim().toLowerCase();
+          register.querySelectorAll('[data-student-row]').forEach(row => {
+            row.hidden = Boolean(query) && !row.dataset.search.includes(query);
+          });
+        });
+        const markPresent = register.querySelector('#teacher-all-present');
+        const markAbsent = register.querySelector('#teacher-all-absent');
+        const exportButton = register.querySelector('#teacher-export');
+        markPresent.onclick = () => setAll('PRESENT');
+        markAbsent.onclick = () => setAll('ABSENT');
+        exportButton.onclick = () => downloadAttendance(
+          result.students.map(student => ({ ...student, mark: initial[student.id] })),
+          group.selectedOptions[0]?.textContent || '', classId, selectedDay, statuses,
+        );
+        bindForm(form, async body => {
+          const marks = changes(body);
+          if (!Object.keys(marks).length) return;
+          const controls = [...fields, group, day, refresh, markPresent, markAbsent];
+          controls.forEach(control => { control.disabled = true; });
+          try {
+            await api(`/teacher/classes/${classId}/attendance/${selectedDay}`, { method: 'PUT', body: { marks } });
+            Object.assign(initial, marks);
+            fields.filter(field => initial[field.name]).forEach(field => { field.options[0].disabled = true; });
+            message(form, 'Attendance saved and audit logged.');
+          } finally {
+            controls.forEach(control => { control.disabled = false; });
+            setTimeout(() => { if (form.isConnected) updateState(); }, 0);
+          }
+        });
       } catch (error) { if (current === requestId) register.textContent = error.message; }
     }
     group.addEventListener('change', load);
@@ -432,7 +529,7 @@ async function students(container) {
         <div class="student-identity">
           <div class="avatar"${student.has_photo ? ` data-portrait="${student.id}"` : ''}>${initials(student)}</div>
           <span><strong>${escape(fullName(student))}</strong><small>${escape(student.student_number)}</small>
-            <small class="face-state${student.face_enrolled ? ' ready' : ''}">${student.face_enrolled ? 'Face enrolled' : 'Face setup needed'}</small></span>
+            <small class="face-state${student.face_enrolled ? ' ready' : ''}">${student.face_enrolled ? 'Face enrolled' : 'No face enrolled'}</small></span>
         </div>
         <div class="actions">
           <button type="button" data-edit="${student.id}">Manage</button>
@@ -455,7 +552,7 @@ async function students(container) {
         <div class="photo-field">
           <div class="avatar" id="student-photo-preview" aria-hidden="true"></div>
           <div class="photo-control">
-            <label>Face photo<input name="photo" type="file" required accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help"></label>
+            <label>Face photo <span class="optional">optional</span><input name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help"></label>
             <small id="photo-help">One clear, front-facing photo. JPG, PNG, or WebP, up to 16 MB. Large photos resize automatically.</small>
           </div>
         </div>
@@ -464,7 +561,7 @@ async function students(container) {
           <label>First name<input name="first_name" maxlength="120" required></label>
           <label>Last name<input name="last_name" maxlength="120" required></label>
         </div>
-        <label class="photo-consent"><input type="checkbox" name="consent" required> I have permission to enroll this student's face for attendance.</label>
+        <label class="photo-consent" hidden><input type="checkbox" name="consent"> I have permission to enroll this student's face for attendance.</label>
         <div class="actions"><button type="submit" class="primary">Add student</button>
           <button type="button" data-cancel hidden>Cancel</button></div>
         ${notice}
@@ -513,6 +610,7 @@ async function students(container) {
     }
   });
   for (const avatar of container.querySelectorAll('[data-portrait]')) observer.observe(avatar);
+  disposePage = () => observer.disconnect();
   const search = container.querySelector('#student-search');
   if (search) {
     const entries = Array.from(container.querySelectorAll('.student-rows > li'));
@@ -563,8 +661,7 @@ async function students(container) {
       photoPreviewVersion++;
       showSavedPortrait();
     }
-    photo.required = !student || restore;
-    consent.required = photo.required;
+    consent.required = Boolean(photo.files.length);
     consent.closest('label').hidden = !consent.required;
     message(form, '');
     editor.scrollIntoView({ block: 'nearest' });
@@ -649,7 +746,8 @@ async function students(container) {
   photo.addEventListener('change', async () => {
     const version = ++photoPreviewVersion;
     const file = photo.files[0];
-    consent.required = !editing || restoring || Boolean(file);
+    consent.required = Boolean(file);
+    if (!file) consent.checked = false;
     consent.closest('label').hidden = !consent.required;
     photo.setCustomValidity('');
     message(form, '');
@@ -710,6 +808,7 @@ async function students(container) {
       throw new Error('That ID belongs to a deleted student. Choose Restore in Deleted students.');
     }
     if (values.photo.size) {
+      if (!values.consent) throw new Error('Confirm permission to enroll this face before uploading a photo.');
       const upload = await (photoPreparation || prepareFacePhoto(values.photo));
       const multipart = new FormData();
       for (const [key, value] of Object.entries({
@@ -721,9 +820,11 @@ async function students(container) {
       await api(studentId ? `/students/${studentId}/profile` : '/students/profile',
         { method: studentId ? 'PUT' : 'POST', body: multipart });
     } else if (studentId) {
-      await api(`/students/${studentId}`, { method: 'PATCH', body });
-    } else throw new Error('Upload a face photo to add this student.');
-    if (container.isConnected) await render(isRestore ? 'Student restored and face enrolled.' :
+      await api(`/students/${studentId}`, { method: 'PATCH', body: isRestore ? { ...body, is_active: true } : body });
+    } else {
+      await api('/students', { method: 'POST', body: { ...body, student_number: student_number.trim() } });
+    }
+    if (container.isConnected) await render(isRestore ? (values.photo.size ? 'Student restored and face enrolled.' : 'Student restored.') :
       studentId ? 'Student profile saved.' : 'Student added.');
   });
 }
@@ -811,7 +912,7 @@ async function attendance(container) {
     const starter = directory.total ? 'Create a class and enroll students to start marking attendance.'
       : 'Add a student, then create a class and enroll them to start taking attendance.';
     container.innerHTML = `
-      <section class="signal-hero"><div class="signal-copy"><span class="system-live"><i></i> SYSTEM LIVE</span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#${directory.total ? 'classes' : 'students'}">${directory.total ? 'Create your first class' : 'Add your first student'} <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual" aria-label="Attendance system is ready"><div class="signal-ring signal-ring-ready"><strong>—<small> %</small></strong><span>READY TO START</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption"><i></i> Workspace awaiting setup</small></div></section>
+      <section class="signal-hero"><div class="signal-copy"><span class="system-live setup"><i></i> WORKSPACE SETUP</span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#${directory.total ? 'classes' : 'students'}">${directory.total ? 'Create your first class' : 'Add your first student'} <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual" aria-label="Workspace setup required"><div class="signal-ring signal-ring-ready"><strong>—</strong><span>AWAITING SETUP</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption setup"><i></i> Add a class to begin</small></div></section>
       <div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>00</strong><small>create your first class</small></article><article><span>Register status</span><strong>Setup</strong><small>complete the workspace setup</small></article></div>
       <section class="panel setup-panel"><h2>Set up your register</h2><p>${starter}</p>
         <div class="actions">
@@ -823,7 +924,7 @@ async function attendance(container) {
   }
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
-  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live"><i></i> SYSTEM LIVE</span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">Start smart attendance <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual" aria-label="Attendance system signal strength"><div class="signal-ring"><strong>92<small>%</small></strong><span>SIGNAL STRENGTH</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption"><i></i> ${groups.length} room${groups.length === 1 ? '' : 's'} transmitting</small></div></section><div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>${String(groups.length).padStart(2, '0')}</strong><small>available today</small></article><article><span>Register status</span><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
+  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>CHECKING SYSTEM</span></span><h2>Every room.<br>One <em>signal.</em></h2><p>Real-time visibility into who’s here, what’s next, and where attention is needed.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">Start smart attendance <span>↗</span></a><a class="signal-link" href="#students">Open directory <span>→</span></a></div></div><div class="signal-visual"><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><strong id="dashboard-health-symbol">…</strong><span>OVERALL HEALTH</span></div><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><small class="signal-caption" id="dashboard-health-details"><i></i> Checking API and dependencies</small></div></section><div class="overview-strip"><article><span>Active students</span><strong>${directory.total}</strong><small>in the active directory</small></article><article><span>Active classes</span><strong>${String(groups.length).padStart(2, '0')}</strong><small>available today</small></article><article><span>Register status</span><strong>Ready</strong><small>select a class to begin</small></article></div><div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
         <label>Class<select id="attendance-class">${classOptions(groups, true)}</select></label>
@@ -854,6 +955,10 @@ async function attendance(container) {
   </div>${poweredBy()}`;
   const group = container.querySelector('#attendance-class');
   const day = container.querySelector('#attendance-day');
+  const dashboardHealthLabel = container.querySelector('#dashboard-health-label');
+  const dashboardHealthRing = container.querySelector('#dashboard-health-ring');
+  const dashboardHealthSymbol = container.querySelector('#dashboard-health-symbol');
+  const dashboardHealthDetails = container.querySelector('#dashboard-health-details');
   const register = container.querySelector('#register');
   const totals = container.querySelector('#register-totals');
   const automatic = container.querySelector('#automatic-controls');
@@ -879,6 +984,29 @@ async function attendance(container) {
   let previewTimer;
   let previewUrl;
   let previewCameraId = '';
+
+  async function updateDashboardHealth() {
+    try {
+      const health = await api('/system-health');
+      if (!container.isConnected) return;
+      const services = health.services || {};
+      const healthy = health.status === 'healthy';
+      dashboardHealthLabel.querySelector('span').textContent = health.status.toUpperCase();
+      dashboardHealthLabel.classList.toggle('degraded', !healthy);
+      dashboardHealthSymbol.textContent = healthy ? 'OK' : '!';
+      dashboardHealthRing.setAttribute('aria-label', `Overall system health: ${health.status}`);
+      dashboardHealthDetails.innerHTML = `<i></i> ${['database', 'redis', 'ai']
+        .map(name => `${escape(name)}: ${escape(services[name]?.status || 'unknown')}`).join(' · ')}`;
+    } catch (error) {
+      if (!container.isConnected) return;
+      dashboardHealthLabel.querySelector('span').textContent = 'UNKNOWN';
+      dashboardHealthLabel.classList.add('degraded');
+      dashboardHealthSymbol.textContent = '?';
+      dashboardHealthRing.setAttribute('aria-label', 'System health unavailable');
+      dashboardHealthDetails.textContent = `Unable to check system health: ${error.message}`;
+    }
+  }
+  updateDashboardHealth();
 
   function automaticPath() {
     return `/classes/${group.value}/attendance/${day.value}/automatic`;
@@ -977,16 +1105,17 @@ async function attendance(container) {
       autoState = current;
       autoButton.textContent = current.running ? 'Stop camera attendance' : 'Start camera attendance';
       autoButton.classList.toggle('danger-button', current.running);
-      autoButton.disabled = !autoCamera.options.length && !current.running;
+      autoButton.disabled = !current.running && (current.enabled === false || !autoCamera.options.length);
       autoCamera.disabled = current.running;
       if (current.running) autoCamera.value = String(current.camera_id);
       showCameraHealth();
       autoBadge.hidden = false;
-      autoBadge.textContent = current.error ? 'Stopped' : current.running ? 'Scanning' : 'Idle';
+      autoBadge.textContent = current.enabled === false ? 'Disabled' : current.error ? 'Stopped' : current.running ? 'Scanning' : 'Idle';
       autoBadge.classList.toggle('online', current.running);
       autoStatus.textContent = current.error || (current.running
         ? `${current.roster_size} enrolled faces · ${current.marked} marked this run`
-        : 'Connect a camera on Live Cameras, then start scanning this class.');
+        : current.enabled === false ? 'Biometric attendance is disabled. Use the manual register below.'
+          : 'Connect a camera on Live Cameras, then start scanning this class.');
       if (changed && !registerDirty) await loadRegister();
     } catch (error) {
       if (version === autoRefresh && automatic.isConnected) autoStatus.textContent = error.message;
@@ -1006,7 +1135,7 @@ async function attendance(container) {
       autoBusy = false;
       group.disabled = day.disabled = false;
       await syncAutomatic();
-      setTimeout(() => { autoButton.disabled = !autoCamera.options.length && !autoState?.running; }, 0);
+      setTimeout(() => { autoButton.disabled = !autoState?.running && (autoState?.enabled === false || !autoCamera.options.length); }, 0);
     }
   }));
 
@@ -1140,11 +1269,14 @@ async function attendance(container) {
     syncAutomatic();
   };
   group.addEventListener('change', changeRegister);
-  day.addEventListener('change', changeRegister);
+  day.addEventListener('change', () => {
+    updateOverviewDate(day.value);
+    changeRegister();
+  });
   await Promise.all([
     loadRegister(),
     list('/cameras/').then(cameras => {
-      autoCamera.innerHTML = cameras.filter(camera => ['webcam', 'rtsp'].includes(camera.camera_type))
+      autoCamera.innerHTML = cameras.filter(camera => ['webcam', 'rtsp', 'http_mjpeg', 'onvif', 'nvr', 'dvr'].includes(camera.camera_type))
         .map(camera => option(camera.id, camera.name)).join('');
     }).catch(error => { autoStatus.textContent = error.message; }),
   ]);
@@ -1159,7 +1291,7 @@ async function attendance(container) {
 }
 
 async function cameras(container, version) {
-  const cameras = (await list('/cameras/')).filter(camera => ['webcam', 'rtsp'].includes(camera.camera_type));
+  const cameras = (await list('/cameras/')).filter(camera => ['webcam', 'rtsp', 'http_mjpeg', 'onvif', 'nvr', 'dvr'].includes(camera.camera_type));
   if (version !== pageVersion) return;
   selection.cameraId = cameras.some(camera => String(camera.id) === selection.cameraId)
     ? selection.cameraId : String(cameras[0]?.id ?? '');
@@ -1171,19 +1303,32 @@ async function cameras(container, version) {
       </div>
       <div class="preview"><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
       <div class="actions camera-controls"><button id="camera-connection" type="button" disabled>Connect</button>${notice}</div>`
-      : empty('Add a laptop webcam or an RTSP camera to view its feed.')}
+      : empty('Add a webcam or a network camera stream to view its feed.')}
     </section>
     <section class="panel"><h2>Add camera</h2><form id="camera-form">
       <label>Name<input name="name" required maxlength="255"></label>
       <label>Source<select name="camera_type">
         <option value="webcam">Laptop webcam or USB camera</option>
         <option value="rtsp">RTSP network camera</option>
+        <option value="onvif">ONVIF camera (RTSP media stream)</option>
+        <option value="nvr">NVR channel (RTSP stream)</option>
+        <option value="dvr">DVR channel (RTSP stream)</option>
+        <option value="http_mjpeg">HTTP/MJPEG network camera</option>
       </select></label>
       <label id="webcam-fields">Webcam index<input name="index" type="number" min="0" step="1" value="0" required>
         <small>Use 0 for the default camera on the backend computer.</small>
       </label>
       <fieldset id="rtsp-fields" hidden disabled>
-        <label>RTSP URL<input name="url" type="url" maxlength="512" placeholder="rtsp://camera-address/stream" required></label>
+        <label><span id="stream-url-title">RTSP stream URL</span><input name="url" type="url" maxlength="512" placeholder="rtsp://camera-address/stream" required></label>
+        <small id="network-camera-help">Paste the RTSP media stream URL or use an ONVIF media profile.</small>
+        <div id="onvif-fields" hidden>
+          <label>ONVIF device-service URL<input name="onvif_address" type="url" maxlength="512" placeholder="http://camera-address/onvif/device_service" disabled></label>
+          <div class="actions"><button id="onvif-load" type="button">Load ONVIF profiles</button></div>
+          <div id="onvif-profiles" hidden>
+            <label>Media profile<select id="onvif-profile"></select></label>
+            <button id="onvif-stream" type="button">Use selected stream</button>
+          </div>
+        </div>
         <label>Camera username <span class="optional">optional</span><input name="username" autocomplete="off"></label>
         <label>Camera password <span class="optional">optional</span><input name="password" type="password" autocomplete="new-password"></label>
       </fieldset>
@@ -1199,21 +1344,76 @@ async function cameras(container, version) {
   const url = form.elements.namedItem('url');
   const test = form.querySelector('#test-camera');
   const save = form.querySelector('[type=submit]');
+  const onvifFields = form.querySelector('#onvif-fields');
+  const deviceAddress = form.elements.namedItem('onvif_address');
+  const profiles = form.querySelector('#onvif-profiles');
+  const profile = form.querySelector('#onvif-profile');
+  const loadProfiles = form.querySelector('#onvif-load');
+  const useStream = form.querySelector('#onvif-stream');
   function updateSource() {
-    const network = source.value === 'rtsp';
+    const onvif = ['onvif', 'nvr', 'dvr'].includes(source.value);
+    onvifFields.hidden = !onvif;
+    deviceAddress.disabled = !onvif;
+    profiles.hidden = true;
+    const network = source.value !== 'webcam';
+    const mjpeg = source.value === 'http_mjpeg';
     form.querySelector('#webcam-fields').hidden = network;
     index.disabled = network;
     form.querySelector('#rtsp-fields').hidden = !network;
     form.querySelector('#rtsp-fields').disabled = !network;
-    test.textContent = network ? 'Test RTSP stream' : 'Test webcam';
+    form.querySelector('#stream-url-title').textContent = mjpeg ? 'HTTP/MJPEG stream URL' : 'RTSP stream URL';
+    form.querySelector('#network-camera-help').hidden = mjpeg;
+    url.placeholder = mjpeg ? 'http://camera-address/video.mjpg' : 'rtsp://camera-address/stream';
+    test.textContent = network ? `Test ${mjpeg ? 'HTTP/MJPEG' : source.value.toUpperCase()} stream` : 'Test webcam';
     message(form, '');
   }
   source.addEventListener('change', updateSource);
+  updateSource();
+  deviceAddress.addEventListener('input', () => { profiles.hidden = true; });
+  function queryOnvif(button, profileToken, onResult) {
+    if (!deviceAddress.value.trim()) {
+      deviceAddress.focus();
+      message(form, 'Enter the ONVIF device-service URL.', true);
+      return;
+    }
+    if (!deviceAddress.reportValidity()) return;
+    return busy(button, form, async () => {
+      const body = {
+        device_url: deviceAddress.value.trim(),
+        username: form.elements.namedItem('username').value.trim() || null,
+        password: form.elements.namedItem('password').value || null,
+        profile_token: profileToken,
+      };
+      const controls = [source, deviceAddress, profile, button === loadProfiles ? useStream : loadProfiles, test, save];
+      controls.forEach(control => { control.disabled = true; });
+      try {
+        onResult(await api('/camera-setup/onvif-media', { method: 'POST', body }));
+      } finally {
+        controls.forEach(control => { control.disabled = false; });
+      }
+    });
+  }
+  loadProfiles.addEventListener('click', () => {
+    profiles.hidden = true;
+    return queryOnvif(loadProfiles, null, result => {
+      profile.innerHTML = result.profiles.map(item => option(item.token, item.name)).join('');
+      profiles.hidden = !result.profiles.length;
+      message(form, result.profiles.length ? 'Select a media profile.' : 'The camera returned no media profiles.');
+    });
+  });
+  useStream.addEventListener('click', () => queryOnvif(useStream, profile.value, result => {
+    url.value = result.stream_url;
+    message(form, 'Stream URL filled. Test the stream before saving.');
+  }));
   function cameraSource() {
     const values = Object.fromEntries(new FormData(form));
     const stream = values.camera_type === 'webcam' ? values.index : values.url.trim();
-    if (values.camera_type === 'rtsp' && !/^rtsps?:\/\//i.test(stream)) {
-      throw new Error('Enter a URL that starts with rtsp:// or rtsps://.');
+    const networkSchemes = values.camera_type === 'http_mjpeg'
+      ? /^https?:\/\/[^/]+/i : /^rtsps?:\/\/[^/]+/i;
+    if (values.camera_type !== 'webcam' && !networkSchemes.test(stream)) {
+      throw new Error(values.camera_type === 'http_mjpeg'
+        ? 'Enter a URL that starts with http:// or https://.'
+        : 'Enter a URL that starts with rtsp:// or rtsps://.');
     }
     return { camera_type: values.camera_type, stream_url: stream,
       username: values.username?.trim() || null, password: values.password || null };
@@ -1267,12 +1467,21 @@ async function cameras(container, version) {
       try {
         const frame = await api(`/camera-setup/${id}/preview`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        if (!frame) return;
+        if (!frame) {
+          badge.textContent = 'Waiting for frames';
+          badge.classList.remove('online');
+          status.textContent = 'Waiting for a camera frame?';
+          status.hidden = false;
+          image.hidden = true;
+          return;
+        }
         const oldUrl = frameUrl;
         frameUrl = URL.createObjectURL(frame);
         image.src = frameUrl;
         image.hidden = false;
         status.hidden = true;
+        badge.textContent = 'Online';
+        badge.classList.add('online');
         if (oldUrl) URL.revokeObjectURL(oldUrl);
       } catch {
         if (controller.signal.aborted) return;
@@ -1302,9 +1511,9 @@ async function cameras(container, version) {
     try {
       const health = await api(`/cameras/${id}/health`);
       if (version !== healthVersion || !panel.isConnected) return;
-      online = Boolean(health.connected);
-      badge.textContent = online ? 'Online' : 'Offline';
-      badge.classList.toggle('online', online);
+      online = Boolean(health.active_connection || health.connected);
+      badge.textContent = health.connected ? 'Online' : online ? 'Waiting for frames' : 'Offline';
+      badge.classList.toggle('online', Boolean(health.connected));
       connection.textContent = online ? 'Disconnect' : 'Connect';
       connection.dataset.action = online ? 'disconnect' : 'connect';
       connection.disabled = false;
@@ -1340,6 +1549,12 @@ async function cameras(container, version) {
   });
   await refreshCamera();
 }
+
+app.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+  event.preventDefault();
+  app.querySelector('.global-search input')?.focus();
+});
 
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);

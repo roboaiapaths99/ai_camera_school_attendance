@@ -167,7 +167,7 @@ class CameraConfig:
         host = parsed.hostname or parsed.netloc
         if parsed.port:
             host += f":{parsed.port}"
-        return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
+        return urlunsplit((parsed.scheme, host, parsed.path, '', ''))
 
 
     CameraHealth.DEGRADED = CameraHealthStatus.DEGRADED

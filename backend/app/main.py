@@ -8,8 +8,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
+from pymongo.errors import PyMongoError
 
-from app.config import get_settings
+from app.config import get_settings, validate_production_settings
 from app.logging import setup_logging, get_logger
 from app.database import initialize_database
 from app.redis_client import initialize_redis
@@ -42,6 +43,7 @@ async def lifespan(app: FastAPI):
     
     settings = get_settings()
     
+    validate_production_settings(settings)
     try:
         # Initialize database
         database = initialize_database(settings)
@@ -50,11 +52,16 @@ async def lifespan(app: FastAPI):
         
         # Initialize Redis
         redis = initialize_redis(settings)
-        try:
-            await redis.initialize()
-            logger.info("Redis initialized")
-        except Exception as redis_error:
-            logger.warning(f"Redis unavailable; continuing with local realtime services: {redis_error}")
+        if settings.redis.mode != "disabled":
+            try:
+                await redis.initialize()
+                logger.info("Redis initialized")
+            except Exception:
+                if settings.redis.mode == "required":
+                    await redis.close()
+                    await database.close()
+                    raise
+                logger.warning("Optional Redis is unavailable. Local attendance remains available.")
         
         logger.info(f"Application started in {settings.environment} mode")
     except Exception as e:
@@ -68,6 +75,7 @@ async def lifespan(app: FastAPI):
     
     try:
         await automatic_attendance.stop_all_runs()
+        await camera_lifecycle.stop_all_cameras()
         # Close connections
         if 'database' in locals():
             await database.close()
@@ -106,6 +114,9 @@ def create_app() -> FastAPI:
     frontend_index = frontend_dir / "index.html"
     if frontend_dir.exists():
         app.mount("/dashboard", StaticFiles(directory=frontend_dir, html=True), name="dashboard")
+        assets_dir = frontend_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="dashboard-assets")
 
 
         @app.get("/app.js", include_in_schema=False)
@@ -135,6 +146,15 @@ def create_app() -> FastAPI:
             content={"detail": exc.message},
         )
     
+    @app.exception_handler(PyMongoError)
+    async def mongo_exception_handler(request, exc: PyMongoError):
+        logger.error("MongoDB operation failed (%s)", type(exc).__name__)
+        if exc.has_error_label("TransientTransactionError"):
+            return JSONResponse(status_code=409, content={"detail": "The data changed during this operation. Reload and retry."})
+        if exc.has_error_label("UnknownTransactionCommitResult"):
+            return JSONResponse(status_code=503, content={"detail": "Reload to check whether the changes were saved."})
+        return JSONResponse(status_code=503, content={"detail": "MongoDB is temporarily unavailable."})
+
     # Include routers
     app.include_router(health.router)
     app.include_router(cameras.router, prefix=API_V1_PREFIX)

@@ -1,114 +1,50 @@
-"""
-Health check endpoints for service monitoring.
-"""
-from datetime import datetime
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+"""Health probes for the application and its configured dependencies."""
+import asyncio
+from datetime import datetime, timezone
+from time import monotonic
 
+from fastapi import APIRouter, Response
+
+from app.config import get_settings
 from app.database import get_database
-from app.redis_client import get_redis
-from app.models.schemas import HealthResponse, ServiceHealth
 from app.logging import get_logger
+from app.models.schemas import HealthResponse, ServiceHealth
+from app.redis_client import get_redis
 
 router = APIRouter(prefix="/health", tags=["health"])
 logger = get_logger(__name__)
+_started = monotonic()
 
 
-async def get_db_session() -> AsyncSession:
-    """Get database session."""
-    database = get_database()
-    async with database.async_session_maker() as session:
-        yield session
+def _response(status: str, database: ServiceHealth, redis: ServiceHealth) -> HealthResponse:
+    return HealthResponse(
+        status=status, timestamp=datetime.now(timezone.utc), database=database, redis=redis,
+        uptime_seconds=monotonic() - _started,
+    )
+
+
+async def _check(service, name: str) -> ServiceHealth:
+    try:
+        if await asyncio.wait_for(service().health_check(), timeout=2):
+            return ServiceHealth(status="healthy")
+    except Exception:
+        logger.warning("%s readiness check failed", name)
+    return ServiceHealth(status="unhealthy", details=f"{name} is unavailable")
 
 
 @router.get("/live", response_model=HealthResponse)
 async def liveness_probe():
-    """
-    Liveness probe for Kubernetes/Docker.
-    Returns 200 if the service is running.
-    """
-    try:
-        database = get_database()
-        redis = get_redis()
-        
-        db_health = ServiceHealth(status="healthy")
-        redis_health = ServiceHealth(status="healthy")
-        
-        # Check database
-        if not await database.health_check():
-            db_health = ServiceHealth(
-                status="unhealthy",
-                details="Database connection failed"
-            )
-        
-        # Check Redis
-        if not await redis.health_check():
-            redis_health = ServiceHealth(
-                status="unhealthy",
-                details="Redis connection failed"
-            )
-        
-        # Determine overall status
-        overall_status = "healthy"
-        if db_health.status == "unhealthy" or redis_health.status == "unhealthy":
-            overall_status = "unhealthy"
-        
-        return HealthResponse(
-            status=overall_status,
-            timestamp=datetime.utcnow(),
-            database=db_health,
-            redis=redis_health,
-            uptime_seconds=0,  # TODO: Track actual uptime
-        )
-    except Exception as e:
-        logger.error(f"Health check failed: {e}")
-        return HealthResponse(
-            status="unhealthy",
-            timestamp=datetime.utcnow(),
-            database=ServiceHealth(
-                status="unhealthy",
-                details=str(e)
-            ),
-            redis=ServiceHealth(
-                status="unhealthy",
-                details=str(e)
-            ),
-            uptime_seconds=0,
-        )
+    """Return 200 while the server can answer requests."""
+    return _response("healthy", ServiceHealth(status="not_checked"), ServiceHealth(status="not_checked"))
 
 
 @router.get("/ready", response_model=HealthResponse)
-async def readiness_probe():
-    """
-    Readiness probe for Kubernetes/Docker.
-    Returns 200 only if the service is ready to accept traffic.
-    """
-    try:
-        database = get_database()
-        redis = get_redis()
-        
-        # Both database and Redis must be healthy
-        db_ok = await database.health_check()
-        redis_ok = await redis.health_check()
-        
-        db_health = ServiceHealth(status="healthy" if db_ok else "unhealthy")
-        redis_health = ServiceHealth(status="healthy" if redis_ok else "unhealthy")
-        
-        status = "healthy" if (db_ok and redis_ok) else "unhealthy"
-        
-        return HealthResponse(
-            status=status,
-            timestamp=datetime.utcnow(),
-            database=db_health,
-            redis=redis_health,
-            uptime_seconds=0,
-        )
-    except Exception as e:
-        logger.error(f"Readiness check failed: {e}")
-        return HealthResponse(
-            status="unhealthy",
-            timestamp=datetime.utcnow(),
-            database=ServiceHealth(status="unhealthy", details=str(e)),
-            redis=ServiceHealth(status="unhealthy", details=str(e)),
-            uptime_seconds=0,
-        )
+async def readiness_probe(response: Response):
+    """Return 503 when a required dependency is unavailable."""
+    mode = get_settings().redis.mode
+    database = await _check(get_database, "MongoDB")
+    redis = ServiceHealth(status="disabled") if mode == "disabled" else await _check(get_redis, "Redis")
+    ready = database.status == "healthy" and (mode != "required" or redis.status == "healthy")
+    if not ready:
+        response.status_code = 503
+    return _response("healthy" if ready else "unhealthy", database, redis)

@@ -54,14 +54,14 @@ pip install -r backend/requirements-dev.txt
 
 # 4. Copy environment
 cp .env.example .env.local
-# Edit .env.local if needed (defaults work for local MongoDB/Redis)
+# Configure MongoDB and export AUTH_USERNAME and AUTH_PASSWORD_FILE before starting the backend.
 
 # 5. Start MongoDB and Redis
 # (Ensure they're running locally)
 
 # 6. Run the application
 cd backend
-uvicorn app.main:create_app --host 0.0.0.0 --port 8000 --reload --factory
+uvicorn app.main:create_app --host 127.0.0.1 --port 8000 --reload --factory
 
 # 7. In another terminal, run tests
 cd backend

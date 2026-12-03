@@ -11,6 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_administrator
+from app.config import get_settings
 from app.database import get_database
 from app.face_recognition import (
     EmbeddingCipher,
@@ -66,6 +67,8 @@ async def enroll_student_face(
     db: AsyncSession = Depends(get_db_session),
 ):
     """Store only an encrypted face embedding; never persist the uploaded image."""
+    if not get_settings().biometric_attendance_allowed:
+        raise HTTPException(status_code=403, detail="Biometric enrollment is disabled.")
     if not consent_confirmed:
         raise HTTPException(status_code=400, detail="Confirm that you have permission to enroll this student's face")
     if photo.content_type not in {"image/jpeg", "image/png"}:

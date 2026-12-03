@@ -2,6 +2,8 @@
 Camera lifecycle API endpoints.
 Manages camera connection state and health monitoring.
 """
+import asyncio
+
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Optional
@@ -30,6 +32,12 @@ async def get_camera_manager(camera_id: int) -> Optional[CameraConnectionManager
     return _camera_managers.get(camera_id)
 
 
+async def stop_all_cameras():
+    managers = tuple(_camera_managers.values())
+    _camera_managers.clear()
+    await asyncio.gather(*(manager.disconnect() for manager in managers), return_exceptions=True)
+
+
 async def get_db_session() -> AsyncSession:
     """Get database session."""
     database = get_database()
@@ -55,9 +63,15 @@ async def connect_camera(
             raise HTTPException(status_code=404, detail=f"Camera {camera_id} not found")
         
         # Create camera config
-        camera_type = CameraType(camera.camera_type)
+        # ONVIF/NVR/DVR entries store the source family; OpenCV consumes their RTSP stream.
+        if camera.camera_type == "webcam":
+            camera_type = CameraType.WEBCAM
+        elif camera.camera_type == "http_mjpeg":
+            camera_type = CameraType.HTTP_MJPEG
+        else:
+            camera_type = CameraType.RTSP
         stream_url = camera.stream_url
-        if camera_type == CameraType.RTSP:
+        if camera_type != CameraType.WEBCAM:
             stream_url = CameraCompatibilityService.with_credentials(stream_url, camera.username, camera.password)
         config = CameraConfig(
             camera_id=camera.id,
@@ -168,6 +182,7 @@ async def get_camera_health(camera_id: int):
         
         payload = {
             "camera_id": camera_id,
+            "active_connection": True,
             **health.to_dict(),
             **diagnostics,
         }

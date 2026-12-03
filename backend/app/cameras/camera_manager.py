@@ -3,7 +3,8 @@ Camera connection manager.
 Handles camera lifecycle, reconnection logic, and health tracking.
 """
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
+from time import monotonic
 from typing import Dict, Optional
 
 from app.cameras.base_camera import (
@@ -40,6 +41,8 @@ class CameraConnectionManager:
         self._monitor_task: Optional[asyncio.Task] = None
         self._shutdown_event = asyncio.Event()
         self._last_submitted_frame_id: Optional[int] = None
+        self._opened_at = 0.0
+        self._reconnect_count = 0
     
     async def connect(self) -> bool:
         """
@@ -53,7 +56,9 @@ class CameraConnectionManager:
             )
             
             # Create camera instance based on type
-            if self.config.camera_type in {CameraType.RTSP, CameraType.WEBCAM}:
+            if self.config.camera_type in {
+                CameraType.RTSP, CameraType.WEBCAM, CameraType.HTTP_MJPEG
+            }:
                 self._camera = RTSPCamera(self.config)
             else:
                 logger.error(
@@ -85,6 +90,7 @@ class CameraConnectionManager:
             )
             
             # Start monitor task
+            self._opened_at = monotonic()
             self._shutdown_event.clear()
             self._monitor_task = asyncio.create_task(self._monitor_connection())
             
@@ -145,11 +151,13 @@ class CameraConnectionManager:
     async def get_health(self) -> CameraHealth:
         """Get camera health status."""
         if self._camera:
+            self._camera.health.reconnect_count = self._reconnect_count
             return self._camera.health
         
         return CameraHealth(
-            state=CameraState.OFFLINE,
+            state=CameraState.RECONNECTING if self._monitor_task and not self._monitor_task.done() else CameraState.OFFLINE,
             connected=False,
+            reconnect_count=self._reconnect_count,
         )
 
     async def get_diagnostics(self) -> dict:
@@ -198,7 +206,7 @@ class CameraConnectionManager:
 
     async def get_latest_frame(self):
         """Return the newest frame bytes for preview consumers."""
-        if not self._pipeline:
+        if not self._pipeline or not self._watchdog or not self._watchdog.is_healthy():
             return None
         return self._pipeline.get_latest_frame()
     
@@ -238,9 +246,10 @@ class CameraConnectionManager:
                             self._pipeline.submit(frame)
                             self._watchdog.update(frame)
 
-                        if self._watchdog and not self._watchdog.is_healthy():
-                            self._camera._health.connected = False
-                            self._camera._update_state(CameraState.RECONNECTING)
+                    if (self._watchdog and not self._watchdog.is_healthy()
+                            and monotonic() - self._opened_at >= self.config.freshness_timeout_seconds):
+                        self._camera.health.connected = False
+                        self._camera._update_state(CameraState.RECONNECTING)
                     
                     # Small delay to prevent busy-waiting while keeping the loop responsive.
                     await asyncio.sleep(0.01)
@@ -248,7 +257,7 @@ class CameraConnectionManager:
                 
                 else:
                     # Connection lost, attempt reconnection
-                    if self._camera and self._camera.state != CameraState.RECONNECTING:
+                    if self._camera:
                         logger.warning(
                             f"Camera connection lost: {self.config.name}",
                             extra={"extra_fields": {"camera_id": self.config.camera_id}}
@@ -257,6 +266,7 @@ class CameraConnectionManager:
                         # Cleanup old connection
                         await self._camera.disconnect()
                         self._camera = None
+                        self._pipeline = None
                     
                     # Attempt reconnection
                     if not self.config.retry_on_error:
@@ -296,6 +306,7 @@ class CameraConnectionManager:
                     
                     # Attempt to reconnect
                     if await self._connect_camera():
+                        self._reconnect_count += 1
                         retry_count = 0
             
             except asyncio.CancelledError:
@@ -315,7 +326,9 @@ class CameraConnectionManager:
     async def _connect_camera(self) -> bool:
         """Attempt to connect to camera (internal)."""
         try:
-            if self.config.camera_type in {CameraType.RTSP, CameraType.WEBCAM}:
+            if self.config.camera_type in {
+                CameraType.RTSP, CameraType.WEBCAM, CameraType.HTTP_MJPEG
+            }:
                 self._camera = RTSPCamera(self.config)
             else:
                 return False
@@ -331,6 +344,7 @@ class CameraConnectionManager:
                 )
                 self._watchdog = CameraWatchdog(self.config.camera_id, self.config.freshness_timeout_seconds)
                 self._last_submitted_frame_id = None
+                self._opened_at = monotonic()
                 logger.info(
                     f"Reconnected to camera: {self.config.name}",
                     extra={"extra_fields": {"camera_id": self.config.camera_id}}

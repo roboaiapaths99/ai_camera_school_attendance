@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.camera_lifecycle import get_camera_manager
 from app.api.v1.production_api import _audit, _daily_session_id, db_session
+from app.config import get_settings
 from app.auth import AuthenticatedUser, require_administrator, require_teacher
 from app.database import get_database
 from app.face_recognition import EmbeddingCipher, LocalFaceModel, get_local_face_model
@@ -142,11 +143,15 @@ async def _scan(run, class_id, day, manager, model, roster, templates):
 @router.get("/{class_id}/attendance/{day}/automatic")
 async def automatic_status(class_id: int, day: date):
     run = runs.get((class_id, day))
-    return run.status() if run else {"running": False, "marked": 0}
+    if run:
+        return run.status()
+    return {"running": False, "marked": 0, "enabled": get_settings().biometric_attendance_allowed}
 
 
 @router.post("/{class_id}/attendance/{day}/automatic")
 async def start_automatic_attendance(class_id: int, day: date, request: AutomaticAttendanceRequest):
+    if not get_settings().biometric_attendance_allowed:
+        raise HTTPException(status_code=403, detail="Biometric attendance is disabled. Use the manual register.")
     if day != date.today():
         raise HTTPException(status_code=422, detail="Camera attendance can run for today only.")
     async with start_lock:

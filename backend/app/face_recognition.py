@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+
+from app.config import read_secret
 from threading import Lock
 from typing import Optional, Sequence
 
@@ -180,13 +182,8 @@ class EmbeddingCipher:
         except ImportError as exc:
             raise RuntimeError("Install cryptography for secure embedding storage") from exc
         local_key = Path(__file__).resolve().parents[2] / "secrets" / "face_embedding_key"
-        configured_file = os.getenv("FACE_EMBEDDING_KEY_FILE")
-        raw_key = key
-        if not raw_key and configured_file and Path(configured_file).is_file():
-            raw_key = Path(configured_file).read_text(encoding="utf-8").strip()
-        if not raw_key:
-            raw_key = os.getenv("FACE_EMBEDDING_KEY")
-        if not raw_key and not configured_file and local_key.is_file():
+        raw_key = key or read_secret("FACE_EMBEDDING_KEY")
+        if not raw_key and os.getenv("ENVIRONMENT", "development") == "development" and local_key.is_file():
             raw_key = local_key.read_text(encoding="utf-8").strip()
         if not raw_key:
             raise ValueError("FACE_EMBEDDING_KEY is required")

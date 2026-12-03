@@ -76,3 +76,28 @@ def test_settings_reload_disabled_in_production():
     """Test that reload is disabled in production."""
     settings = Settings(environment="production", reload=False)
     assert settings.reload is False
+
+def test_production_requires_managed_admin_and_verified_service_connections(monkeypatch):
+    from cryptography.fernet import Fernet
+    from app.config import validate_production_settings
+
+    for name in ("AUTH_SECRET", "AUTH_USERNAME", "AUTH_PASSWORD", "FACE_EMBEDDING_KEY",
+                 "CAMERA_CREDENTIAL_KEY", "DB_URI", "REDIS_PASSWORD"):
+        monkeypatch.delenv(f"{name}_FILE", raising=False)
+    monkeypatch.delenv("AUTH_SECRET", raising=False)
+    settings = Settings(environment="production")
+    with pytest.raises(RuntimeError, match="AUTH_SECRET"):
+        validate_production_settings(settings)
+    monkeypatch.setenv("AUTH_SECRET", "a" * 32)
+    monkeypatch.setenv("AUTH_USERNAME", "test-admin")
+    monkeypatch.setenv("AUTH_PASSWORD", "a-test-password-only")
+    for name in ("FACE_EMBEDDING_KEY", "CAMERA_CREDENTIAL_KEY"):
+        monkeypatch.setenv(name, Fernet.generate_key().decode())
+    monkeypatch.setenv("DB_URI", "mongodb://db-user:test-password@db.example.test/?tls=false")
+    with pytest.raises(RuntimeError, match="verified TLS"):
+        validate_production_settings(settings)
+    monkeypatch.setenv("DB_URI", "mongodb://db-user:test-password@db.example.test/?tls=true")
+    validate_production_settings(settings)
+    assert not settings.biometric_attendance_allowed
+    with pytest.raises(RuntimeError, match="Production Redis requires TLS"):
+        validate_production_settings(Settings(environment="production", redis=RedisSettings(mode="required")))

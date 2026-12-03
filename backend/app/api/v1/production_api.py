@@ -31,6 +31,7 @@ from app.models.models import (
     School, Campus, Building,
 )
 from app.redis_client import get_redis
+from app.models.schemas import public_stream_url
 
 router = APIRouter(tags=["production-api"])
 
@@ -120,6 +121,8 @@ async def _read_student_photo(photo: UploadFile) -> bytes:
 async def _prepare_face_template(photo: bytes, consent: bool) -> str | None:
     if not consent:
         return None
+    if not get_settings().biometric_attendance_allowed:
+        raise HTTPException(status_code=403, detail="Biometric enrollment is disabled. Add the student without a face photo.")
     import cv2
     import numpy as np
 
@@ -147,7 +150,10 @@ async def _page(db: AsyncSession, model: Any, skip: int, limit: int) -> dict:
 
 
 def _clean(row: Any) -> dict:
-    return {key: value for key, value in row.__dict__.items() if not key.startswith("_") and key not in {"embedding", "password"}}
+    result = {key: value for key, value in row.__dict__.items() if not key.startswith("_") and key not in {"embedding", "password", "password_hash"}}
+    if "stream_url" in result:
+        result["stream_url"] = public_stream_url(result["stream_url"])
+    return result
 
 
 @router.get("/students", dependencies=[Depends(require_authenticated)])
@@ -553,6 +559,8 @@ async def save_daily_attendance(
          "recorded_at": now, "source": "manual", "corrected_by": user.subject}
         for student_id, state in sorted(request.marks.items())
     ])
+    await _audit(db, user, "mark_attendance", "attendance", f"{class_id}/{day}",
+                 {"class_id": class_id, "date": day.isoformat(), "marks": request.marks})
     await db.commit()
     return {"saved": len(request.marks)}
 
@@ -591,7 +599,7 @@ async def dashboard_metrics(db: AsyncSession = Depends(db_session)):
     students = (await db.execute(select(Student))).scalars().all()
     classes = (await db.execute(select(Class))).scalars().all()
     today = date.today()
-    today_attendance = (await db.execute(select(AttendanceRecord).where(AttendanceRecord.recorded_at >= f"{today}T00:00:00Z"))).scalars().all()
+    today_attendance = (await db.execute(select(AttendanceRecord).where(AttendanceRecord.recorded_at >= datetime.combine(today, time.min)))).scalars().all()
     camera_online = len([c for c in cameras if _camera_managers.get(c.id) and _camera_managers[c.id]._camera and _camera_managers[c.id]._camera.connected])
     return {
         "cameras_total": len(cameras),
@@ -635,7 +643,7 @@ async def system_health():
             details = f"{name} health check timed out after {timeout_seconds:.1f}s"
         except Exception as exc:
             status = "unhealthy"
-            details = str(exc)
+            details = f"{name} health check failed"
         elapsed_ms = (datetime.utcnow() - started).total_seconds() * 1000.0
         return {
             "status": status,
@@ -650,7 +658,12 @@ async def system_health():
         return await get_redis().health_check()
 
     database = await timed_service_check("Database", database_check)
-    redis = await timed_service_check("Redis", redis_check)
+    if settings.redis.mode == "disabled":
+        redis = {"status": "disabled", "details": "Local attendance uses in-process camera frames."}
+    else:
+        redis = await timed_service_check("Redis", redis_check)
+        if redis["status"] == "unhealthy" and settings.redis.mode == "optional":
+            redis["details"] = "Optional Redis is unavailable. Local attendance remains available."
 
     active_workers = {
         camera_id: {
@@ -684,7 +697,9 @@ async def system_health():
             "device": os.getenv("DETECTION_DEVICE", "cpu"),
         }
 
-    service_statuses = [database["status"], redis["status"]]
+    service_statuses = [database["status"]]
+    if settings.redis.mode == "required":
+        service_statuses.append(redis["status"])
     overall = "healthy" if all(status == "healthy" for status in service_statuses) else "degraded"
 
     database_backend = "mongodb"

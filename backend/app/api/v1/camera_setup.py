@@ -3,6 +3,12 @@ from __future__ import annotations
 
 import asyncio
 from typing import Optional
+from urllib.parse import urlsplit
+from xml.etree.ElementTree import ParseError
+
+import httpx
+
+from app.cameras.onvif_media import media_profiles
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -16,7 +22,7 @@ from app.database import get_database
 from app.models.schemas import CameraCreate, CameraResponse, CameraTypeSchema
 from app.services.camera_service import CameraService
 from app.api.v1.camera_lifecycle import get_camera_manager
-from app.auth import require_authenticated
+from app.auth import require_authenticated, require_administrator
 
 router = APIRouter(prefix="/camera-setup", tags=["camera-setup"], dependencies=[Depends(require_authenticated)])
 discovery = NetworkCameraDiscovery()
@@ -69,7 +75,36 @@ def _webcam_index(source: str) -> int:
     return index
 
 
-@router.get("/discover")
+def _validate_camera_source(camera_type: CameraTypeSchema, stream_url: str) -> None:
+    if camera_type == CameraTypeSchema.WEBCAM:
+        _webcam_index(stream_url)
+        return
+
+    if camera_type == CameraTypeSchema.HTTP_MJPEG:
+        expected = "HTTP or HTTPS"
+    else:
+        expected = "RTSP or RTSPS"
+    try:
+        parsed = urlsplit(stream_url.strip())
+        host = parsed.hostname
+        parsed.port
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This camera source requires a valid {expected} stream URL",
+        ) from exc
+    if camera_type == CameraTypeSchema.HTTP_MJPEG:
+        supported = parsed.scheme in {"http", "https"} and bool(host)
+    else:
+        supported = parsed.scheme in {"rtsp", "rtsps"} and bool(host)
+    if not supported:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This camera source requires a valid {expected} stream URL",
+        )
+
+
+@router.get("/discover", dependencies=[Depends(require_administrator)])
 async def discover_devices(
     subnet: Optional[str] = Query(None, description="CIDR range, limited to 1024 addresses"),
     timeout_seconds: float = Query(2.0, gt=0.1, le=10.0),
@@ -82,7 +117,28 @@ async def discover_devices(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/test-connection")
+class OnvifMediaRequest(BaseModel):
+    device_url: str = Field(..., max_length=512)
+    username: Optional[str] = Field(None, max_length=255)
+    password: Optional[SecretStr] = None
+    profile_token: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
+@router.post("/onvif-media", dependencies=[Depends(require_administrator)])
+async def inspect_onvif_media(request: OnvifMediaRequest):
+    try:
+        return await asyncio.wait_for(media_profiles(
+            request.device_url.strip(), request.username, _secret_value(request.password), request.profile_token,
+        ), timeout=10)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(status_code=504, detail="The ONVIF camera did not respond in time.") from exc
+    except (httpx.HTTPError, ParseError) as exc:
+        raise HTTPException(status_code=502, detail="The ONVIF service did not return a valid response. Check the address and credentials.") from exc
+
+
+@router.post("/test-connection", dependencies=[Depends(require_administrator)])
 async def test_connection(request: ConnectionTestRequest):
     """TEST CONNECTION: verify that a device exposes a reachable service."""
     host = request.address.removeprefix("http://").removeprefix("https://").split("/")[0]
@@ -96,10 +152,11 @@ async def test_connection(request: ConnectionTestRequest):
         return {"workflow_step": "test_connection", "reachable": False}
 
 
-@router.post("/test-stream")
+@router.post("/test-stream", dependencies=[Depends(require_administrator)])
 async def test_stream(request: CameraSourceRequest):
     """TEST STREAM: open the candidate stream and read one frame."""
     try:
+        _validate_camera_source(request.camera_type, request.stream_url)
         if request.camera_type == CameraTypeSchema.WEBCAM:
             result = await compatibility.test_stream(_webcam_index(request.stream_url))
         else:
@@ -111,7 +168,7 @@ async def test_stream(request: CameraSourceRequest):
     return {"workflow_step": "test_stream", **result}
 
 
-@router.post("/compatibility")
+@router.post("/compatibility", dependencies=[Depends(require_administrator)])
 async def compatibility_test(request: StreamTestRequest):
     """Run the camera-agnostic codec, resolution, FPS, and transport test."""
     return {"workflow_step": "compatibility", **await compatibility.test_stream(
@@ -119,17 +176,16 @@ async def compatibility_test(request: StreamTestRequest):
     )}
 
 
-@router.post("/health")
+@router.post("/health", dependencies=[Depends(require_administrator)])
 async def health_test(request: StreamTestRequest):
     """Run a live health check against the configured stream."""
     return {"workflow_step": "health", **await compatibility.test_health(request.stream_url)}
 
 
-@router.post("/save", response_model=CameraResponse, status_code=201)
+@router.post("/save", response_model=CameraResponse, status_code=201, dependencies=[Depends(require_administrator)])
 async def save_camera(request: SaveCameraRequest, db: AsyncSession = Depends(get_db_session)):
     """SAVE CAMERA: persist a tested stream configuration."""
-    if request.camera_type == CameraTypeSchema.WEBCAM:
-        _webcam_index(request.stream_url)
+    _validate_camera_source(request.camera_type, request.stream_url)
 
     # Secrets are accepted as write-only values and never returned by this endpoint.
     camera_data = CameraCreate(

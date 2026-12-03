@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.api.v1.camera_lifecycle import get_camera_manager
 from app.detection_engine import RealTimeDetectionWorker, load_detection_model
+from app.config import get_settings
 from app.database import get_database
 from app.face_recognition import (
     EmbeddingCipher,
@@ -50,13 +51,15 @@ async def start_detection(camera_id: int, request: DetectionStartRequest):
     student_names: dict[int, str] = {}
     face_recognizer = None
     face_status = "No enrolled student face templates"
-    database = get_database()
-    async with database.async_session_maker() as session:
-        rows = (await session.execute(
-            select(StudentFaceEmbedding, Student)
-            .join(Student, Student.id == StudentFaceEmbedding.student_id)
-            .where(Student.is_active.is_(True), StudentFaceEmbedding.model_name == InsightFaceEmbeddingModel.name)
-        )).all()
+    rows = []
+    if get_settings().biometric_attendance_allowed:
+        database = get_database()
+        async with database.async_session_maker() as session:
+            rows = (await session.execute(
+                select(StudentFaceEmbedding, Student)
+                .join(Student, Student.id == StudentFaceEmbedding.student_id)
+                .where(Student.is_active.is_(True), StudentFaceEmbedding.model_name == InsightFaceEmbeddingModel.name)
+            )).all()
     if rows:
         try:
             cipher = EmbeddingCipher()

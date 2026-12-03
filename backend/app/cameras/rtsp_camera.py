@@ -48,6 +48,8 @@ class RTSPCamera(CameraProtocol):
         self._source_label = (
             f"webcam index {config.stream_url}"
             if config.camera_type == CameraType.WEBCAM
+            else "HTTP/MJPEG stream"
+            if config.camera_type == CameraType.HTTP_MJPEG
             else "RTSP stream"
         )
     
@@ -62,14 +64,10 @@ class RTSPCamera(CameraProtocol):
             )
             self._update_state(CameraState.CONNECTING)
             
-            self._cap = self._create_video_capture()
+            self._cap = await asyncio.to_thread(self._create_video_capture)
             
             if self._cap is None or not self._cap.isOpened():
                 raise RuntimeError(f"Could not open {self._source_label}")
-            
-            # Set connection timeout
-            self._cap.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, int(self.config.connect_timeout_seconds * 1000))
-            self._cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(self.config.read_timeout_seconds * 1000))
             
             # Try to read a frame with timeout
             loop = asyncio.get_event_loop()
@@ -114,6 +112,9 @@ class RTSPCamera(CameraProtocol):
             logger.error(error_msg, extra={"extra_fields": {"camera_id": self.config.camera_id}})
             self._update_error(error_msg)
             self._update_state(CameraState.OFFLINE)
+            if self._cap:
+                self._cap.release()
+                self._cap = None
             return False
 
         except Exception as e:
@@ -139,10 +140,12 @@ class RTSPCamera(CameraProtocol):
         backend_api = {
             "ffmpeg": getattr(cv2, "CAP_FFMPEG", None),
             "gstreamer": getattr(cv2, "CAP_GSTREAMER", None),
-        }.get(self.config.video_backend)
-        if backend_api:
-            return cv2.VideoCapture(self.config.stream_url, backend_api)
-        return cv2.VideoCapture(self.config.stream_url)
+        }.get(self.config.video_backend, cv2.CAP_FFMPEG)
+        timeouts = [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, int(self.config.connect_timeout_seconds * 1000),
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, int(self.config.read_timeout_seconds * 1000),
+        ]
+        return cv2.VideoCapture(self.config.stream_url, backend_api, timeouts)
     
     async def disconnect(self) -> None:
         """Close RTSP connection gracefully."""
@@ -157,7 +160,7 @@ class RTSPCamera(CameraProtocol):
             
             # Wait for frame thread to stop
             if self._frame_thread and self._frame_thread.is_alive():
-                self._frame_thread.join(timeout=2.0)
+                await asyncio.to_thread(self._frame_thread.join, self.config.read_timeout_seconds + 1)
             
             # Release VideoCapture
             if self._cap:
@@ -210,7 +213,6 @@ class RTSPCamera(CameraProtocol):
                     # Connection lost
                     if self._health.state == CameraState.ONLINE:
                         self._update_state(CameraState.RECONNECTING)
-                        self._health.reconnect_count += 1
                     time.sleep(0.1)
                     continue
                 

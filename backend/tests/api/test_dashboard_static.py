@@ -12,10 +12,13 @@ async def test_dashboard_assets_are_served():
         page = await client.get("/dashboard/")
         css = await client.get("/app.css")
         js = await client.get("/app.js")
+        logo = await client.get("/assets/classroom-signal-logo-hd.png")
 
         assert page.status_code == 200
         assert 'href="/app.css?' in page.text
         assert 'src="/app.js?' in page.text
+        assert logo.status_code == 200
+        assert logo.headers["content-type"].startswith("image/")
         assert css.status_code == 200
         assert css.headers["content-type"].startswith("text/css")
         assert js.status_code == 200

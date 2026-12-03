@@ -77,7 +77,7 @@ def setup_logging(settings: Settings) -> None:
     """Configure logging for the application."""
     # Get root logger
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.DEBUG if settings.debug else logging.INFO)
+    root_logger.setLevel(settings.logging.level)
     
     # Clear existing handlers
     root_logger.handlers = []
@@ -93,7 +93,7 @@ def setup_logging(settings: Settings) -> None:
     
     # Create and configure stdout handler
     stdout_handler = logging.StreamHandler(sys.stdout)
-    stdout_handler.setLevel(logging.DEBUG if settings.debug else logging.INFO)
+    stdout_handler.setLevel(settings.logging.level)
     stdout_handler.setFormatter(formatter)
     stdout_handler.addFilter(correlation_filter)
     
@@ -104,6 +104,7 @@ def setup_logging(settings: Settings) -> None:
     logging.getLogger("uvicorn").setLevel(logging.INFO)
     logging.getLogger("sqlalchemy").setLevel(logging.WARNING if not settings.debug else logging.INFO)
     logging.getLogger("aiosqlite").setLevel(logging.INFO)
+    logging.getLogger("pymongo").setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> logging.LoggerAdapter:

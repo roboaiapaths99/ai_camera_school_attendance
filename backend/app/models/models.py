@@ -12,6 +12,7 @@ from app.database import Base
 class CameraType(str, enum.Enum):
     """Camera connection type."""
     RTSP = "rtsp"
+    HTTP_MJPEG = "http_mjpeg"
     WEBCAM = "webcam"
     ONVIF = "onvif"
     NVR = "nvr"
@@ -139,7 +140,10 @@ class AttendanceSessionRecord(Base):
     ends_at = Column(DateTime, nullable=True)
     late_after = Column(DateTime, nullable=True)
     status = Column(String(30), nullable=False, default="scheduled")
-    __table_args__ = (Index("ix_active_attendance_sessions", "status", "starts_at"),)
+    __table_args__ = (
+        Index("ix_active_attendance_sessions", "status", "starts_at"),
+        Index("ix_attendance_session_class_day", "class_id", "starts_at"),
+    )
 
 
 class AttendanceRecord(Base):

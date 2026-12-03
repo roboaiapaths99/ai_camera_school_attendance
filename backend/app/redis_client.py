@@ -28,11 +28,13 @@ class RedisClient:
                 self.settings.redis.url,
                 encoding="utf-8",
                 decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
             )
             await self.redis.ping()
             logger.info("Redis connection established")
         except Exception as e:
-            logger.error(f"Failed to connect to Redis: {e}")
+            logger.error("Failed to connect to Redis")
             raise
     
     async def close(self) -> None:

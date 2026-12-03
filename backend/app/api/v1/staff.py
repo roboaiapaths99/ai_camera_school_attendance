@@ -1,7 +1,6 @@
 """Staff administration and class-scoped teacher attendance."""
 from datetime import date
 import asyncio
-import os
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select, delete
@@ -12,6 +11,7 @@ from app.api.v1.production_api import db_session, daily_attendance, save_daily_a
 from app.auth import AuthenticatedUser, authenticate, require_administrator
 from app.models.models import Class, StaffAccount, StaffClassAssignment
 from app.staff_passwords import hash_password
+from app.config import read_secret
 
 router = APIRouter(tags=["staff"])
 
@@ -60,7 +60,7 @@ async def list_staff(db: AsyncSession = Depends(db_session)):
 
 @router.post("/staff", dependencies=[Depends(require_administrator)], status_code=201)
 async def create_staff(request: StaffCreate, db: AsyncSession = Depends(db_session)):
-    bootstrap_name = os.getenv("AUTH_USERNAME") or ("admin" if os.getenv("ENVIRONMENT", "development") == "development" else None)
+    bootstrap_name = read_secret("AUTH_USERNAME")
     if request.username == bootstrap_name:
         raise HTTPException(status_code=409, detail="Username is reserved for the administrator")
     row = StaffAccount(username=request.username, display_name=request.display_name,

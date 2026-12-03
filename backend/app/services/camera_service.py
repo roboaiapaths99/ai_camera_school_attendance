@@ -2,7 +2,7 @@
 Camera service - Business logic for camera management.
 """
 from datetime import datetime
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 
@@ -67,8 +67,7 @@ class CameraService:
         """List all cameras with pagination."""
         try:
             # Get total count
-            count_result = await self.db.execute(select(Camera))
-            total = len(count_result.scalars().all())
+            total = await self.db.scalar(select(func.count()).select_from(Camera))
             
             # Get paginated results
             result = await self.db.execute(

@@ -1,6 +1,6 @@
 # School Attendance System - Phase 2: Camera Gateway
 
-A production-grade, camera-agnostic AI-based school attendance platform built with FastAPI, MongoDB, Redis, and optimized for real-time performance.
+A camera-agnostic school attendance platform built with FastAPI and MongoDB. Redis and cloud synchronization are optional. Follow the [deployment and verification plan](docs/PHASE_11_EDGE_DEPLOYMENT.md) before deploying at a school.
 
 See the [quick-start guide](QUICK_START.md) for setup and the [project documentation](docs/) for phase notes and deployment guides.
 
@@ -14,13 +14,13 @@ the camera and runs the scan. Changing a teacher password or deactivating an
 account invalidates that teacher's existing session.
 
 For an existing MongoDB installation, back up the database before switching.
-MongoDB collections and indexes are created as data is written.
+The backend creates MongoDB indexes at startup. Production requires an authenticated replica set or sharded cluster with verified TLS.
 
-Use [the local dashboard](http://127.0.0.1:3000/) after starting the backend and frontend.
+After starting the backend with administrator credentials, open [the local dashboard](http://127.0.0.1:8000/dashboard/).
 
-1. In **Students**, enter the student ID and name, upload a clear JPG, PNG, or WebP face photo up to 16 MB, and confirm permission. The dashboard resizes large images automatically. Select **Add student** to save the profile and encrypted face template.
+1. In **Students**, enter the student ID and name and select **Add student**. To enroll a face where biometric enrollment is enabled, add a clear JPG, PNG, or WebP photo and confirm permission.
 2. Select **Enroll** next to the student, choose a class, then select **Enroll student**. Use **Manage** to edit a student, move them between classes, or delete them while retaining their saved attendance.
-3. In **Live Cameras**, connect a saved webcam or RTSP camera.
+3. In **Live Cameras**, add a webcam or a network stream. RTSP cameras use their RTSP/RTSPS stream URL; for ONVIF cameras and compatible NVR/DVR channels, enter the device-service URL and choose a media profile to fill the RTSP URL. HTTP/MJPEG cameras can use an HTTP/HTTPS stream URL. Enter camera credentials when required, then test the stream before saving. Proprietary vendor protocols without a standard stream URL are not directly supported.
 4. In **Attendance**, select the class and today's date, choose the camera, and start camera attendance. After three consistent matches, the register saves one Present mark. Stop the run when finished. The register lets you review, correct, and export saved marks. Administrators can also clear marks for the selected class and date after stopping camera attendance.
 
 Face detection and matching run locally using the bundled [YuNet and SFace models](https://docs.opencv.org/4.x/d0/dd4/tutorial_dnn_face.html). Keep the face encryption key in `secrets/face_embedding_key` or configure `FACE_EMBEDDING_KEY_FILE` in the backend environment. Keep the same key when restoring the database. The camera attendance workflow does not perform a liveness check.
@@ -282,13 +282,13 @@ pip install -r backend/requirements-dev.txt
 4. **Create .env.local**
 ```bash
 cp .env.example .env.local
-# Edit .env.local with your local settings
+# Configure MongoDB and export AUTH_USERNAME and AUTH_PASSWORD_FILE before starting the backend.
 ```
 
 5. **Run the application**
 ```bash
 cd backend
-uvicorn app.main:create_app --host 0.0.0.0 --port 8000 --reload --factory
+uvicorn app.main:create_app --host 127.0.0.1 --port 8000 --reload --factory
 ```
 
 6. **Run tests**

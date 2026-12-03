@@ -116,7 +116,7 @@ class AttendanceEngine:
         self.camera_classes[camera_id] = class_id
 
     def create_session(self, class_id: int, starts_at: datetime, ends_at: Optional[datetime] = None, late_after: Optional[datetime] = None, camera_ids: Optional[set[int]] = None) -> AttendanceSession:
-        session = AttendanceSession(str(uuid.uuid4()), class_id, starts_at, ends_at, late_after, camera_ids or set(), "scheduled")
+        session = AttendanceSession(str(uuid.uuid4()), class_id, starts_at, ends_at, late_after, set(camera_ids or ()), "scheduled")
         self.sessions[session.session_id] = session
         return session
 
@@ -220,7 +220,7 @@ class AttendanceEngine:
     def get_events(self, session_id: str) -> list[AttendanceEvent]:
         return [event for event in self.events.values() if event.session_id == session_id]
 
-    def _record_unknown(self, session: AttendanceSession, observation: AttendanceObservation) -> None:
+    def _record_unknown(self, session: AttendanceSession, observation: AttendanceObservation) -> AttendanceEvent:
         key = (session.session_id, -observation.track_id)
         if key not in self.events:
             event = AttendanceEvent(
