@@ -171,10 +171,12 @@ def create_app() -> FastAPI:
     app.include_router(detections.router, prefix=API_V1_PREFIX)
     app.include_router(metrics.router, prefix=API_V1_PREFIX)
     
-    # Root endpoint
-    @app.get("/")
+    # Root endpoint: serve dashboard by default when frontend assets are present
+    @app.get("/", include_in_schema=False)
     async def root():
-        """Root endpoint."""
+        """Serve the dashboard entrypoint at root, or service metadata if absent."""
+        if frontend_index.exists():
+            return FileResponse(frontend_index)
         return {
             "service": settings.app_name,
             "version": "0.1.0",
