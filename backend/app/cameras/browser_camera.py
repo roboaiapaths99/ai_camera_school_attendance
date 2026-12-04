@@ -14,7 +14,6 @@ class BrowserCameraManager:
     def __init__(self, config: CameraConfig):
         self.config = config
         self._health = CameraHealth(
-            camera_id=config.camera_id,
             state=CameraState.ONLINE,
             connected=True,
             connection_time=datetime.now(timezone.utc),
