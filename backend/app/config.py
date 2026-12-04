@@ -11,11 +11,18 @@ from pydantic_settings import BaseSettings
 from pydantic import Field, validator
 
 
+def _strip_quotes(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1].strip()
+    return value
+
+
 def read_secret(name: str) -> str | None:
     path = os.getenv(f"{name}_FILE")
     if path:
         try:
-            value = Path(path).read_text(encoding="utf-8-sig").strip()
+            value = _strip_quotes(Path(path).read_text(encoding="utf-8-sig"))
         except OSError:
             raise RuntimeError(f"{name}_FILE could not be read") from None
         if not value:
@@ -23,7 +30,7 @@ def read_secret(name: str) -> str | None:
         return value
     value = os.getenv(name)
     if value:
-        return value
+        return _strip_quotes(value)
 
     # The local development .env is loaded by Pydantic Settings, but these
     # secret lookups also run outside a Settings instance (for example during
