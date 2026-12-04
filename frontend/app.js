@@ -255,6 +255,70 @@ async function prepareFacePhoto(file) {
   }
 }
 
+async function testBrowserWebcam() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('Browser camera access is unavailable. Open this site over HTTPS.');
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+  try {
+    const track = stream.getVideoTracks()[0];
+    const settings = track?.getSettings?.() || {};
+    const resolution = settings.width && settings.height ? `${settings.width}x${settings.height}` : 'ready';
+    return { compatible: true, resolution };
+  } finally {
+    stream.getTracks().forEach(track => track.stop());
+  }
+}
+
+async function startBrowserCameraStream(cameraId, onError) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('Browser camera access is unavailable. Open this site over HTTPS.');
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false,
+  });
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = stream;
+  await video.play();
+  const canvas = document.createElement('canvas');
+  let stopped = false;
+  let sending = false;
+
+  const pushOnce = async () => {
+    if (stopped || sending || !video.videoWidth || !video.videoHeight) return;
+    sending = true;
+    try {
+      const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      canvas.getContext('2d', { alpha: false }).drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      if (!blob || stopped) return;
+      const body = new FormData();
+      body.append('frame', blob, 'frame.jpg');
+      body.append('width', String(canvas.width));
+      body.append('height', String(canvas.height));
+      await api(`/cameras/${cameraId}/browser-frame`, { method: 'POST', body });
+    } catch (error) {
+      if (!stopped && onError) onError(error);
+    } finally {
+      sending = false;
+    }
+  };
+
+  await pushOnce();
+  const timer = setInterval(pushOnce, 400);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    stream.getTracks().forEach(track => track.stop());
+    video.srcObject = null;
+  };
+}
+
 function login() {
   app.innerHTML = `<main class="login"><div class="login-card">
     ${logo()}
@@ -1577,15 +1641,33 @@ async function attendance(container) {
     }
   }
 
+  let browserStreamer = null;
+  const stopBrowserStreamer = () => {
+    if (browserStreamer) {
+      browserStreamer();
+      browserStreamer = null;
+    }
+  };
+  let cameraTypes = {};
+
   autoButton.addEventListener('click', () => busy(autoButton, automatic, async () => {
     autoBusy = true;
     autoRefresh++;
     group.disabled = day.disabled = true;
     try {
       const method = autoState?.running ? 'DELETE' : 'POST';
+      if (method === 'POST' && cameraTypes[autoCamera.value] === 'webcam' && !browserStreamer) {
+        browserStreamer = await startBrowserCameraStream(autoCamera.value, err => {
+          if (automatic.isConnected) autoStatus.textContent = err.message;
+        });
+      }
       await api(automaticPath(), {
         method, body: method === 'POST' ? { camera_id: Number(autoCamera.value) } : undefined,
       });
+      if (method === 'DELETE') stopBrowserStreamer();
+    } catch (error) {
+      stopBrowserStreamer();
+      throw error;
     } finally {
       autoBusy = false;
       group.disabled = day.disabled = false;
@@ -1732,8 +1814,9 @@ async function attendance(container) {
   await Promise.all([
     loadRegister(),
     list('/cameras/').then(cameras => {
-      autoCamera.innerHTML = cameras.filter(camera => ['webcam', 'rtsp', 'http_mjpeg', 'onvif', 'nvr', 'dvr'].includes(camera.camera_type))
-        .map(camera => option(camera.id, camera.name)).join('');
+      const supported = cameras.filter(camera => ['webcam', 'rtsp', 'http_mjpeg', 'onvif', 'nvr', 'dvr'].includes(camera.camera_type));
+      cameraTypes = Object.fromEntries(supported.map(camera => [String(camera.id), camera.camera_type]));
+      autoCamera.innerHTML = supported.map(camera => option(camera.id, camera.name)).join('');
     }).catch(error => { autoStatus.textContent = error.message; }),
   ]);
   if (!container.isConnected) return;
@@ -1743,6 +1826,7 @@ async function attendance(container) {
   disposePage = () => {
     clearInterval(interval);
     stopCameraPreview();
+    stopBrowserStreamer();
   };
 }
 
@@ -1781,7 +1865,7 @@ async function cameras(container, version) {
         <option value="http_mjpeg">HTTP/MJPEG network camera</option>
       </select></label>
       <label id="webcam-fields">Webcam index<input name="index" type="number" min="0" step="1" value="0" required>
-        <small>Use 0 for the default camera on the backend computer.</small>
+        <small>Uses your browser camera permission (0 = default device).</small>
       </label>
       <fieldset id="rtsp-fields" hidden disabled>
         <label><span id="stream-url-title">RTSP stream URL</span><input name="url" type="url" maxlength="512" placeholder="rtsp://camera-address/stream" required></label>
@@ -1894,9 +1978,13 @@ async function cameras(container, version) {
       controls.forEach(control => { control.disabled = true; });
       message(form, 'Testing camera…');
       try {
-        const result = await api('/camera-setup/test-stream', { method: 'POST', body });
+        const result = source.value === 'webcam'
+          ? await testBrowserWebcam()
+          : await api('/camera-setup/test-stream', { method: 'POST', body });
         message(form, result.compatible ? `Camera test passed (${result.resolution}).`
           : result.error || 'The camera did not return a frame.', !result.compatible);
+      } catch (error) {
+        message(form, error.message || 'Unable to access camera.', true);
       } finally {
         controls.forEach(control => { control.disabled = false; });
       }
@@ -1977,6 +2065,14 @@ async function cameras(container, version) {
   let online = false;
   let healthVersion = 0;
 
+  let browserStreamStop = null;
+  const stopBrowserStream = () => {
+    if (browserStreamStop) {
+      browserStreamStop();
+      browserStreamStop = null;
+    }
+  };
+
   function preview(id) {
     const controller = new AbortController();
     let frameUrl;
@@ -1985,6 +2081,7 @@ async function cameras(container, version) {
       controller.abort();
       clearTimeout(timer);
       if (frameUrl) URL.revokeObjectURL(frameUrl);
+      stopBrowserStream();
     };
     async function poll() {
       const t0 = performance.now();
@@ -2076,10 +2173,24 @@ async function cameras(container, version) {
       picker.disabled = true;
       const disconnect = online;
       try {
-        await api(`/cameras/${picker.value}/${disconnect ? 'disconnect' : 'connect'}`, { method: 'POST' });
+        if (disconnect) {
+          stopBrowserStream();
+          await api(`/cameras/${picker.value}/disconnect`, { method: 'POST' });
+        } else {
+          const activeCam = cameras.find(camera => String(camera.id) === picker.value);
+          if (activeCam?.camera_type === 'webcam') {
+            browserStreamStop = await startBrowserCameraStream(picker.value, err => {
+              if (panel.isConnected) message(panel, err.message, true);
+            });
+          }
+          await api(`/cameras/${picker.value}/connect`, { method: 'POST' });
+        }
         if (!panel.isConnected) return;
         await refreshCamera();
         message(panel, disconnect ? 'Camera disconnected.' : 'Camera connected.');
+      } catch (error) {
+        if (!disconnect) stopBrowserStream();
+        throw error;
       } finally {
         picker.disabled = false;
       }

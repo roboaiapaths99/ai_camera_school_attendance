@@ -4,11 +4,12 @@ Manages camera connection state and health monitoring.
 """
 import asyncio
 
-from fastapi import APIRouter, Depends, Query, HTTPException
+from fastapi import APIRouter, Depends, File, Form, Query, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Optional
 
 from app.database import get_database
+from app.cameras.browser_camera import BrowserCameraManager
 from app.cameras.camera_manager import CameraConnectionManager
 from app.cameras.base_camera import CameraConfig, CameraType
 from app.cameras.discovery import CameraCompatibilityService
@@ -18,7 +19,7 @@ from app.services.camera_service import CameraService
 from app.core.exceptions import NotFoundError, DatabaseError, ValidationError
 from app.logging import get_logger
 from app.config import get_settings
-from app.auth import require_authenticated, require_administrator
+from app.auth import require_authenticated, require_administrator, require_teacher
 
 router = APIRouter(prefix="/cameras", tags=["camera-lifecycle"], dependencies=[Depends(require_authenticated)])
 logger = get_logger(__name__)
@@ -102,8 +103,8 @@ async def connect_camera(
                     "connected": health.connected,
                 }
             
-            # Create and connect manager
-            manager = CameraConnectionManager(config)
+            # Create and connect manager (webcams stream from the user's browser)
+            manager = BrowserCameraManager(config) if camera_type == CameraType.WEBCAM else CameraConnectionManager(config)
             success = await manager.connect()
             
             if success:
@@ -138,6 +139,44 @@ async def connect_camera(
     except Exception as e:
         logger.error(f"Error connecting camera {camera_id}: {str(e)}")
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.post("/{camera_id}/browser-frame", dependencies=[Depends(require_teacher)])
+async def upload_browser_frame(
+    camera_id: int,
+    frame: UploadFile = File(...),
+    width: Optional[int] = Form(None),
+    height: Optional[int] = Form(None),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Receive a webcam frame captured in the user's browser."""
+    data = await frame.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Frame must be 2 MB or smaller")
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty frame")
+
+    async with _get_camera_lock(camera_id):
+        manager = _camera_managers.get(camera_id)
+        if manager is None or not isinstance(manager, BrowserCameraManager):
+            camera = await db.get(Camera, camera_id)
+            if not camera:
+                raise HTTPException(status_code=404, detail=f"Camera {camera_id} not found")
+            config = CameraConfig(
+                camera_id=camera.id,
+                name=camera.name,
+                camera_type=CameraType.WEBCAM,
+                stream_url=camera.stream_url,
+                location=camera.location,
+                video_backend="browser",
+            )
+            manager = BrowserCameraManager(config)
+            await manager.connect()
+            _camera_managers[camera_id] = manager
+            await CameraService(db).update_camera_status(camera_id, CameraStatus.ACTIVE, None)
+
+        pushed = manager.push_frame(data, width=width, height=height)
+        return {"accepted": True, "frame_id": pushed.frame_id}
 
 
 @router.post("/{camera_id}/disconnect", dependencies=[Depends(require_administrator)])
