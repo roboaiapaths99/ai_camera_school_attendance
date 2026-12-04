@@ -154,7 +154,7 @@ class CameraService:
             if not camera:
                 raise NotFoundError(f"Camera {camera_id} not found")
             
-            camera.status = status
+            camera.status = status.value if isinstance(status, CameraStatus) else status
             camera.last_error = last_error
             
             camera.updated_at = datetime.utcnow()

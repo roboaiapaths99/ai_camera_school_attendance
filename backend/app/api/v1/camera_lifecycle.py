@@ -3,6 +3,7 @@ Camera lifecycle API endpoints.
 Manages camera connection state and health monitoring.
 """
 import asyncio
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Query, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -109,7 +110,10 @@ async def connect_camera(
             
             if success:
                 _camera_managers[camera_id] = manager
-                await CameraService(db).update_camera_status(camera_id, CameraStatus.ACTIVE, None)
+                camera.status = CameraStatus.ACTIVE.value
+                camera.last_error = None
+                camera.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                await db.commit()
                 health = await manager.get_health()
                 
                 return {
@@ -137,7 +141,7 @@ async def connect_camera(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error connecting camera {camera_id}: {str(e)}")
+        logger.exception("Error connecting camera %s: %s", camera_id, e)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -156,27 +160,36 @@ async def upload_browser_frame(
     if not data:
         raise HTTPException(status_code=400, detail="Empty frame")
 
-    async with _get_camera_lock(camera_id):
-        manager = _camera_managers.get(camera_id)
-        if manager is None or not isinstance(manager, BrowserCameraManager):
-            camera = await db.get(Camera, camera_id)
-            if not camera:
-                raise HTTPException(status_code=404, detail=f"Camera {camera_id} not found")
-            config = CameraConfig(
-                camera_id=camera.id,
-                name=camera.name,
-                camera_type=CameraType.WEBCAM,
-                stream_url=camera.stream_url,
-                location=camera.location,
-                video_backend="browser",
-            )
-            manager = BrowserCameraManager(config)
-            await manager.connect()
-            _camera_managers[camera_id] = manager
-            await CameraService(db).update_camera_status(camera_id, CameraStatus.ACTIVE, None)
+    try:
+        async with _get_camera_lock(camera_id):
+            manager = _camera_managers.get(camera_id)
+            if manager is None or not isinstance(manager, BrowserCameraManager):
+                camera = await db.get(Camera, camera_id)
+                if not camera:
+                    raise HTTPException(status_code=404, detail=f"Camera {camera_id} not found")
+                config = CameraConfig(
+                    camera_id=camera.id,
+                    name=camera.name,
+                    camera_type=CameraType.WEBCAM,
+                    stream_url=camera.stream_url,
+                    location=camera.location,
+                    video_backend="browser",
+                )
+                manager = BrowserCameraManager(config)
+                await manager.connect()
+                _camera_managers[camera_id] = manager
+                camera.status = CameraStatus.ACTIVE.value
+                camera.last_error = None
+                camera.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                await db.commit()
 
-        pushed = manager.push_frame(data, width=width, height=height)
-        return {"accepted": True, "frame_id": pushed.frame_id}
+            pushed = manager.push_frame(data, width=width, height=height)
+            return {"accepted": True, "frame_id": pushed.frame_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Error receiving browser frame for camera %s: %s", camera_id, exc)
+        raise HTTPException(status_code=503, detail="Unable to process browser camera frame") from exc
 
 
 @router.post("/{camera_id}/disconnect", dependencies=[Depends(require_administrator)])

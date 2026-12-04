@@ -2199,6 +2199,7 @@ async function cameras(container, version) {
           stopBrowserStream();
           await api(`/cameras/${picker.value}/disconnect`, { method: 'POST' });
         } else {
+          await api(`/cameras/${picker.value}/connect`, { method: 'POST' });
           const activeCam = cameras.find(camera => String(camera.id) === picker.value);
           if (activeCam?.camera_type === 'webcam' && !browserStreamStop) {
             browserStreamStop = await startBrowserCameraStream(picker.value, err => {
@@ -2206,7 +2207,6 @@ async function cameras(container, version) {
             });
             browserStreamCameraId = picker.value;
           }
-          await api(`/cameras/${picker.value}/connect`, { method: 'POST' });
         }
         if (!panel.isConnected) return;
         await refreshCamera();
