@@ -219,6 +219,7 @@ async def start_automatic_attendance(
                     raise ValueError("Invalid face template")
                 roster[student_id] = vector
         except (RuntimeError, ValueError, KeyError, InvalidToken) as exc:
+            logger.exception("Failed to open face templates for class %s: %s", class_id, exc)
             raise HTTPException(status_code=503, detail="Face templates could not be opened. Check the models and encryption key.") from exc
         run = AttendanceRun(request.camera_id, len(roster))
         run.task = asyncio.create_task(_scan(run, class_id, day, manager, model, roster, templates))

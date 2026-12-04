@@ -310,13 +310,14 @@ async function startBrowserCameraStream(cameraId, onError) {
   };
 
   await pushOnce();
-  const timer = setInterval(pushOnce, 400);
-  return () => {
+  const timer = setInterval(pushOnce, 250);
+  const stop = () => {
     stopped = true;
     clearInterval(timer);
     stream.getTracks().forEach(track => track.stop());
     video.srcObject = null;
   };
+  return { stream, stop };
 }
 
 function login() {
@@ -1644,7 +1645,7 @@ async function attendance(container) {
   let browserStreamer = null;
   const stopBrowserStreamer = () => {
     if (browserStreamer) {
-      browserStreamer();
+      browserStreamer.stop();
       browserStreamer = null;
     }
   };
@@ -1847,7 +1848,7 @@ async function cameras(container, version) {
         <label>Camera<select id="camera-picker">${cameras.map(camera => option(camera.id, camera.name)).join('')}</select></label>
         <span id="camera-state" class="badge">Checking</span>
       </div>
-      <div class="preview"><div class="camera-hud"><span class="hud-pill" id="camera-hud-status"><i></i> STANDBY</span><span class="hud-pill" id="camera-hud-latency">— ms</span></div><p id="preview-status" role="status">Checking connection…</p><img id="preview-image" alt="Live camera preview" hidden></div>
+      <div class="preview"><div class="camera-hud"><span class="hud-pill" id="camera-hud-status"><i></i> STANDBY</span><span class="hud-pill" id="camera-hud-latency">— ms</span></div><p id="preview-status" role="status">Checking connection…</p><video id="preview-video" autoplay muted playsinline hidden style="width:100%;height:100%;object-fit:cover;"></video><img id="preview-image" alt="Live camera preview" hidden></div>
       <div class="actions camera-controls"><button id="camera-connection" type="button" class="primary" disabled>Connect</button>${notice}</div></div>
       <div id="camera-grid-view" class="camera-grid-2x2" hidden>${cameras.map(camera => `<div class="camera-grid-tile"><strong>${escape(camera.name)}</strong><small class="muted" style="display:block;margin:.2rem 0 .5rem;">${escape(camera.camera_type.toUpperCase())}</small><div class="preview" style="margin:.45rem 0;aspect-ratio:16/9;"><img data-grid-img="${camera.id}" alt="" hidden><p data-grid-msg="${camera.id}" class="muted" style="font-size:.76rem;">Offline</p></div><button type="button" class="button" data-grid-select="${camera.id}" style="min-height:32px;font-size:.76rem;">Focus feed</button></div>`).join('')}</div>
       <div class="camera-feed-list" id="camera-feed-list">${cameras.map(camera => `<button type="button" class="camera-feed-card" data-cam-id="${camera.id}" aria-pressed="${String(camera.id) === selection.cameraId}"><span><strong>${escape(camera.name)}</strong><small>${escape(camera.camera_type.toUpperCase())} · ${escape(camera.stream_url || 'Local device')}</small></span><span class="class-pill">${String(camera.id) === selection.cameraId ? 'Selected' : 'Switch'}</span></button>`).join('')}</div>`
@@ -2004,6 +2005,7 @@ async function cameras(container, version) {
   const badge = panel.querySelector('#camera-state');
   const connection = panel.querySelector('#camera-connection');
   const status = panel.querySelector('#preview-status');
+  const previewVideo = panel.querySelector('#preview-video');
   const image = panel.querySelector('#preview-image');
   const kpiName = container.querySelector('#camera-kpi-name');
   const kpiType = container.querySelector('#camera-kpi-type');
@@ -2065,12 +2067,17 @@ async function cameras(container, version) {
   let online = false;
   let healthVersion = 0;
 
-  let browserStreamStop = null;
+  let browserStream = null;
   let browserStreamCameraId = null;
   const stopBrowserStream = () => {
-    if (browserStreamStop) {
-      browserStreamStop();
-      browserStreamStop = null;
+    if (previewVideo) {
+      previewVideo.pause();
+      previewVideo.srcObject = null;
+      previewVideo.hidden = true;
+    }
+    if (browserStream) {
+      browserStream.stop();
+      browserStream = null;
       browserStreamCameraId = null;
     }
   };
@@ -2146,6 +2153,11 @@ async function cameras(container, version) {
     if (browserStreamCameraId && browserStreamCameraId !== id) {
       stopBrowserStream();
     }
+    if (previewVideo) {
+      previewVideo.pause();
+      previewVideo.srcObject = null;
+      previewVideo.hidden = true;
+    }
     image.hidden = true;
     image.removeAttribute('src');
     status.hidden = false;
@@ -2171,13 +2183,27 @@ async function cameras(container, version) {
       connection.disabled = false;
       status.textContent = online ? 'Waiting for a camera frame…' : 'Connect to view the live feed.';
       if (online) {
-        if (activeCam?.camera_type === 'webcam' && !browserStreamStop) {
-          browserStreamStop = await startBrowserCameraStream(id, err => {
-            if (panel.isConnected) message(panel, err.message, true);
-          });
-          browserStreamCameraId = id;
+        if (activeCam?.camera_type === 'webcam') {
+          if (!browserStream) {
+            browserStream = await startBrowserCameraStream(id, err => {
+              if (panel.isConnected) message(panel, err.message, true);
+            });
+            browserStreamCameraId = id;
+          }
+          if (previewVideo && browserStream?.stream) {
+            previewVideo.srcObject = browserStream.stream;
+            previewVideo.hidden = false;
+            image.hidden = true;
+            status.hidden = true;
+            badge.textContent = 'Online';
+            badge.classList.add('online');
+            if (kpiStatus) kpiStatus.textContent = 'Online';
+            if (hudStatus) { hudStatus.classList.add('live'); hudStatus.innerHTML = '<i></i> LIVE'; }
+            if (hudLatency) hudLatency.textContent = 'Local 60fps';
+          }
+        } else {
+          preview(id);
         }
-        preview(id);
       }
     } catch (error) {
       if (version !== healthVersion || !panel.isConnected) return;
@@ -2201,8 +2227,8 @@ async function cameras(container, version) {
         } else {
           await api(`/cameras/${picker.value}/connect`, { method: 'POST' });
           const activeCam = cameras.find(camera => String(camera.id) === picker.value);
-          if (activeCam?.camera_type === 'webcam' && !browserStreamStop) {
-            browserStreamStop = await startBrowserCameraStream(picker.value, err => {
+          if (activeCam?.camera_type === 'webcam' && !browserStream) {
+            browserStream = await startBrowserCameraStream(picker.value, err => {
               if (panel.isConnected) message(panel, err.message, true);
             });
             browserStreamCameraId = picker.value;
