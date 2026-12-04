@@ -106,7 +106,8 @@ class DetectionMetrics:
     def record(self, frame: FrameData, inference_ms: float, device: str) -> None:
         self.frames_processed += 1
         self._inference_times.append(inference_ms)
-        self._end_to_end_times.append(max(0.0, (time.time() - frame.timestamp.timestamp()) * 1000))
+        ts = frame.timestamp if frame.timestamp.tzinfo else frame.timestamp.replace(tzinfo=timezone.utc)
+        self._end_to_end_times.append(max(0.0, (time.time() - ts.timestamp()) * 1000))
         self._inference_times = self._inference_times[-self._sample_limit:]
         self._end_to_end_times = self._end_to_end_times[-self._sample_limit:]
         if device.startswith("cuda"):
@@ -176,66 +177,82 @@ class RealTimeDetectionWorker:
             except asyncio.CancelledError:
                 pass
 
+    @staticmethod
+    def _decode_frame(data: Any) -> Optional[np.ndarray]:
+        if isinstance(data, np.ndarray):
+            return data
+        return cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+
     async def _run(self) -> None:
         while not self._stop.is_set():
-            if hasattr(self.camera_manager, "consume_latest_batch"):
-                frames = await self.camera_manager.consume_latest_batch(self.batch_size)
-            else:
-                frame = await self.camera_manager.consume_latest_frame()
-                frames = [frame] if frame is not None else []
-            if not frames:
-                await asyncio.sleep(0.005)
-                continue
-            self.metrics.frames_received += len(frames)
-            processing_start = datetime.now(timezone.utc)
-            started = time.perf_counter()
-            images = [frame.data if isinstance(frame.data, np.ndarray) else cv2.imdecode(np.frombuffer(frame.data, dtype=np.uint8), cv2.IMREAD_COLOR) for frame in frames]
-            valid = [(frame, image) for frame, image in zip(frames, images) if image is not None]
-            self.metrics.dropped_frames += len(frames) - len(valid)
-            if not valid:
-                continue
             try:
-                detections = await asyncio.to_thread(self.model.infer, [image for _, image in valid], self.confidence_threshold)
-                self.last_error = None
+                if hasattr(self.camera_manager, "consume_latest_batch"):
+                    frames = await self.camera_manager.consume_latest_batch(self.batch_size)
+                else:
+                    frame = await self.camera_manager.consume_latest_frame()
+                    frames = [frame] if frame is not None else []
+                if not frames:
+                    await asyncio.sleep(0.005)
+                    continue
+                self.metrics.frames_received += len(frames)
+                processing_start = datetime.now(timezone.utc)
+                started = time.perf_counter()
+                images = await asyncio.gather(*(asyncio.to_thread(self._decode_frame, frame.data) for frame in frames))
+                valid = [(frame, image) for frame, image in zip(frames, images) if image is not None]
+                self.metrics.dropped_frames += len(frames) - len(valid)
+                if not valid:
+                    continue
+                try:
+                    detections = await asyncio.to_thread(self.model.infer, [image for _, image in valid], self.confidence_threshold)
+                    self.last_error = None
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    logger.exception("Person detection inference failed")
+                    await asyncio.sleep(0.5)
+                    continue
+                inference_ms = (time.perf_counter() - started) * 1000
+                per_frame_inference_ms = inference_ms / len(valid)
+                for idx, (frame, image) in enumerate(valid):
+                    frame_dets = detections[idx] if idx < len(detections) else []
+                    result = DetectionResult(frame.frame_id, time.time(), frame_dets, per_frame_inference_ms, self.model.device)
+                    self.latest_tracks = self.tracker.update(
+                        result.detections,
+                        datetime.fromtimestamp(result.timestamp, tz=timezone.utc),
+                    )
+                    if idx == len(valid) - 1:
+                        self.latest_recognitions = []
+                        if self.face_recognizer and self.face_roster:
+                            self.face_recognizer.expire()
+                            for track in self.latest_tracks:
+                                if track.current_status != "active":
+                                    continue
+                                recognized = await asyncio.to_thread(
+                                    self.face_recognizer.recognize,
+                                    image,
+                                    track.track_id,
+                                    track.bounding_box,
+                                    self.face_roster,
+                                )
+                                track.recognition_status = recognized.status
+                                if recognized.status == "confirmed" and recognized.student_id is not None:
+                                    self.latest_recognitions.append({
+                                        **recognized.to_dict(),
+                                        "student_name": self.student_names.get(recognized.student_id, "Enrolled student"),
+                                    })
+                        if self.debug_overlay:
+                            result.debug_frame = await asyncio.to_thread(self.draw_debug_overlay, image, result.detections)
+                        self.latest_result = result
+                        frame.processing_end_timestamp = datetime.now(timezone.utc)
+                        frame.processing_start_timestamp = processing_start
+                        frame.processing_latency_ms = inference_ms
+                    self.metrics.record(frame, per_frame_inference_ms, self.model.device)
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 self.last_error = str(exc)
-                logger.exception("Person detection inference failed")
+                logger.exception("Detection worker loop error")
                 await asyncio.sleep(0.5)
-                continue
-            inference_ms = (time.perf_counter() - started) * 1000
-            frame, image = valid[-1]
-            result = DetectionResult(frame.frame_id, time.time(), detections[-1] if detections else [], inference_ms, self.model.device)
-            self.latest_tracks = self.tracker.update(
-                result.detections,
-                datetime.fromtimestamp(result.timestamp, tz=timezone.utc),
-            )
-            self.latest_recognitions = []
-            if self.face_recognizer and self.face_roster:
-                for track in self.latest_tracks:
-                    if track.current_status != "active":
-                        continue
-                    recognized = self.face_recognizer.recognize(
-                        image,
-                        track.track_id,
-                        track.bounding_box,
-                        self.face_roster,
-                    )
-                    track.recognition_status = recognized.status
-                    if recognized.status == "confirmed" and recognized.student_id is not None:
-                        self.latest_recognitions.append({
-                            **recognized.to_dict(),
-                            "student_name": self.student_names.get(recognized.student_id, "Enrolled student"),
-                        })
-            if self.debug_overlay:
-                result.debug_frame = await asyncio.to_thread(self.draw_debug_overlay, image, result.detections)
-            self.latest_result = result
-            frame.processing_end_timestamp = datetime.now(timezone.utc)
-            frame.processing_start_timestamp = processing_start
-            frame.processing_latency_ms = inference_ms
-            per_frame_inference_ms = inference_ms / len(valid)
-            for processed_frame, _ in valid:
-                self.metrics.record(processed_frame, per_frame_inference_ms, self.model.device)
-            await asyncio.sleep(0)
 
     @staticmethod
     def draw_debug_overlay(image: np.ndarray, detections: Sequence[BoundingBox]) -> bytes:

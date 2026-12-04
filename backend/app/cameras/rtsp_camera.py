@@ -5,7 +5,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from typing import Optional
-from threading import Thread, Event
+from threading import Event, Lock, Thread
 
 from app.cameras.base_camera import (
     CameraProtocol,
@@ -39,6 +39,7 @@ class RTSPCamera(CameraProtocol):
         self._cap = None
         self._frame_thread = None
         self._stop_event = Event()
+        self._health_lock = Lock()
         self._current_frame: Optional[FrameData] = None
         self._last_frame_time = time.time()
         self._fps_samples = []
@@ -164,7 +165,7 @@ class RTSPCamera(CameraProtocol):
             
             # Release VideoCapture
             if self._cap:
-                self._cap.release()
+                await asyncio.to_thread(self._cap.release)
                 self._cap = None
             
             # Update health
@@ -211,8 +212,10 @@ class RTSPCamera(CameraProtocol):
             while not self._stop_event.is_set():
                 if not self._cap or not self._cap.isOpened():
                     # Connection lost
-                    if self._health.state == CameraState.ONLINE:
-                        self._update_state(CameraState.RECONNECTING)
+                    with self._health_lock:
+                        self._health.connected = False
+                        if self._health.state in (CameraState.ONLINE, CameraState.DEGRADED):
+                            self._update_state(CameraState.RECONNECTING)
                     time.sleep(0.1)
                     continue
                 
@@ -223,11 +226,15 @@ class RTSPCamera(CameraProtocol):
                     if not ret or frame is None:
                         # Failed to read frame
                         error_msg = f"Could not read a frame from {self._source_label}"
-                        self._update_error(error_msg)
-                        self._health.consecutive_errors += 1
-                        
-                        if self._health.state == CameraState.ONLINE:
-                            self._update_state(CameraState.DEGRADED)
+                        with self._health_lock:
+                            self._update_error(error_msg)
+                            self._health.consecutive_errors += 1
+                            
+                            if self._health.consecutive_errors >= 10:
+                                self._health.connected = False
+                                self._update_state(CameraState.RECONNECTING)
+                            elif self._health.state == CameraState.ONLINE:
+                                self._update_state(CameraState.DEGRADED)
                         
                         time.sleep(0.1)
                         continue
@@ -247,7 +254,8 @@ class RTSPCamera(CameraProtocol):
                         
                         # Update average FPS
                         if self._fps_samples:
-                            self._health.capture_fps = sum(self._fps_samples) / len(self._fps_samples)
+                            with self._health_lock:
+                                self._health.capture_fps = sum(self._fps_samples) / len(self._fps_samples)
                     
                     # Create frame data
                     frame_data = FrameData(

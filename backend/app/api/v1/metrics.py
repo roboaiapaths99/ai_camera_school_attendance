@@ -91,7 +91,10 @@ async def get_overview_summary(
     if db is None:
         raise HTTPException(status_code=503, detail="Database is unavailable")
 
-    target_day = date_type.fromisoformat(day) if day else datetime.now(timezone.utc).date()
+    try:
+        target_day = date_type.fromisoformat(day) if day else date_type.today()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid day format; expected YYYY-MM-DD") from exc
     day_start = datetime.combine(target_day, datetime.min.time())
     day_end = day_start + timedelta(days=1)
 
@@ -197,7 +200,10 @@ async def get_overview_summary(
 
     # Alerts
     alerts = []
-    pending_faces = await db.students.count_documents({"is_active": True, "face_enrolled": {"$ne": True}})
+    enrolled_student_ids = await db.student_face_embeddings.distinct("student_id")
+    pending_faces = await db.students.count_documents(
+        {"is_active": True, "id": {"$nin": enrolled_student_ids}}
+    )
     if pending_faces:
         alerts.append({"level": "warning", "title": f"{pending_faces} students pending face enrollment", "target": "students"})
     if unmarked_classes:

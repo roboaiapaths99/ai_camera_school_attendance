@@ -121,6 +121,8 @@ class FrameBuffer:
         Get up to N most recent frames.
         Returns frames in order (oldest to newest).
         """
+        if limit <= 0:
+            return []
         try:
             redis = get_redis()
             

@@ -6,8 +6,6 @@ services:
     restart: unless-stopped
     environment:
       MONGO_INITDB_DATABASE: attendance_db
-    ports:
-      - "127.0.0.1:27017:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -24,8 +22,6 @@ services:
     image: redis:7-alpine
     container_name: attendance_redis
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -60,8 +56,9 @@ services:
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
       AUTH_SECRET: ${AUTH_SECRET:-}
       FACE_EMBEDDING_KEY: ${FACE_EMBEDDING_KEY:-}
+      CAMERA_CREDENTIAL_KEY: ${CAMERA_CREDENTIAL_KEY:-}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${APP_PORT:-8095}:8000"
     depends_on:
       mongodb:
         condition: service_healthy

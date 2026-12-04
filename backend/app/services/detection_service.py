@@ -49,8 +49,9 @@ class DetectionService:
             
             self.db.add(detection)
             
-            # Update camera's last_frame_timestamp
-            camera.last_frame_timestamp = detection_data.timestamp
+            # Update camera's last_frame_timestamp monotonically
+            if camera.last_frame_timestamp is None or detection_data.timestamp >= camera.last_frame_timestamp:
+                camera.last_frame_timestamp = detection_data.timestamp
             
             await self.db.commit()
             await self.db.refresh(detection)
@@ -59,7 +60,7 @@ class DetectionService:
                 f"Detection created: {detection.id} for camera {detection_data.camera_id} "
                 f"with {detection_data.num_people} people"
             )
-            return DetectionResponse.from_attributes(detection)
+            return DetectionResponse.model_validate(detection)
         except ValidationError:
             raise
         except Exception as e:
@@ -78,7 +79,7 @@ class DetectionService:
             if not detection:
                 raise NotFoundError(f"Detection {detection_id} not found")
             
-            return DetectionResponse.from_attributes(detection)
+            return DetectionResponse.model_validate(detection)
         except NotFoundError:
             raise
         except Exception as e:
@@ -96,17 +97,20 @@ class DetectionService:
         try:
             # Build query
             query = select(Detection)
+            count_query = select(func.count()).select_from(Detection)
             
             # Filter by camera if specified
             if camera_id is not None:
                 query = query.where(Detection.camera_id == camera_id)
+                count_query = count_query.where(Detection.camera_id == camera_id)
             
             # Filter by time range
             cutoff_time = datetime.utcnow() - timedelta(hours=hours_back)
             query = query.where(Detection.timestamp >= cutoff_time)
+            count_query = count_query.where(Detection.timestamp >= cutoff_time)
             
             # Get total count
-            total = await self.db.scalar(query.with_only_columns(func.count(), maintain_column_froms=True))
+            total = await self.db.scalar(count_query) or 0
             
             # Get paginated results
             result = await self.db.execute(
@@ -117,7 +121,7 @@ class DetectionService:
             )
             detections = result.scalars().all()
             
-            return [DetectionResponse.from_attributes(d) for d in detections], total
+            return [DetectionResponse.model_validate(d) for d in detections], total
         except Exception as e:
             logger.error(f"Failed to list detections: {e}")
             raise DatabaseError(f"Failed to list detections: {str(e)}")

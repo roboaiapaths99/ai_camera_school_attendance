@@ -42,6 +42,7 @@ class RedisClient:
         if self.redis:
             logger.info("Closing Redis connection")
             await self.redis.close()
+            self.redis = None
             logger.info("Redis connection closed")
     
     async def get(self, key: str) -> Optional[str]:
@@ -67,7 +68,7 @@ class RedisClient:
         if not self.redis:
             raise RuntimeError("Redis not initialized")
         
-        ttl = ttl or self.settings.redis.ttl
+        ttl = self.settings.redis.ttl if ttl is None else ttl
         await self.redis.setex(key, ttl, value)
         return True
     
@@ -138,6 +139,31 @@ class RedisClient:
         
         await self.redis.ltrim(key, start, end)
         return True
+
+    async def zadd(self, key: str, mapping: dict[str, float | int]) -> int:
+        if not self.redis:
+            raise RuntimeError("Redis not initialized")
+        return await self.redis.zadd(key, mapping)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        if not self.redis:
+            raise RuntimeError("Redis not initialized")
+        return bool(await self.redis.expire(key, seconds))
+
+    async def zremrangebyrank(self, key: str, start: int, end: int) -> int:
+        if not self.redis:
+            raise RuntimeError("Redis not initialized")
+        return await self.redis.zremrangebyrank(key, start, end)
+
+    async def zrange(self, key: str, start: int, end: int, withscores: bool = False):
+        if not self.redis:
+            raise RuntimeError("Redis not initialized")
+        return await self.redis.zrange(key, start, end, withscores=withscores)
+
+    async def zcard(self, key: str) -> int:
+        if not self.redis:
+            raise RuntimeError("Redis not initialized")
+        return await self.redis.zcard(key)
     
     async def health_check(self) -> bool:
         """Check Redis health by running PING."""

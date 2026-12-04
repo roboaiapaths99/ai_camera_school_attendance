@@ -269,12 +269,19 @@ async def update_student_profile(
         index_elements=["student_id"], set_={"image": statement.excluded.image},
     ))
     if template is not None:
-        existing = await db.scalar(select(StudentFaceEmbedding).where(StudentFaceEmbedding.student_id == student_id))
+        existing = await db.scalar(
+            select(StudentFaceEmbedding).where(
+                StudentFaceEmbedding.student_id == student_id,
+                StudentFaceEmbedding.model_name == LocalFaceModel.name,
+            )
+        )
         if existing:
             existing.embedding = template
             existing.model_name = LocalFaceModel.name
         else:
             db.add(StudentFaceEmbedding(student_id=student_id, embedding=template, model_name=LocalFaceModel.name))
+    else:
+        await db.execute(delete(StudentFaceEmbedding).where(StudentFaceEmbedding.student_id == student_id))
     await _audit(db, user, "restore" if restore_deleted else "update", "student", student_id,
                  {"first_name": first_name, "last_name": last_name, "photo": True})
     await db.commit()
@@ -298,6 +305,10 @@ async def update_student(student_id: int, request: StudentUpdate, user: Authenti
     changes = request.model_dump(exclude_unset=True)
     for key, value in changes.items():
         setattr(student, key, value)
+    if changes.get("is_active") is False:
+        await db.execute(delete(Enrollment).where(Enrollment.student_id == student_id))
+        await db.execute(delete(StudentPhoto).where(StudentPhoto.student_id == student_id))
+        await db.execute(delete(StudentFaceEmbedding).where(StudentFaceEmbedding.student_id == student_id))
     await _audit(db, user, "update", "student", student_id, changes)
     await db.commit()
     await db.refresh(student)
@@ -429,7 +440,11 @@ async def create_class(request: ClassCreate, user: AuthenticatedUser = Depends(r
     row = Class(**request.model_dump())
     db.add(row)
     await _audit(db, user, "create", "class", request.name, request.model_dump())
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Class already exists") from exc
     await db.refresh(row)
     return _clean(row)
 
@@ -447,7 +462,11 @@ async def class_roster(class_id: int, db: AsyncSession = Depends(db_session)):
     rows = (await db.execute(select(Student).join(Enrollment, Enrollment.student_id == Student.id).where(
         Enrollment.class_id == class_id, Student.is_active.is_(True),
     ))).scalars().all()
-    return {"class_id": class_id, "items": [_clean(row) for row in rows]}
+    student_ids = [row.id for row in rows]
+    enrolled_ids = set(
+        (await db.scalars(select(StudentFaceEmbedding.student_id).where(StudentFaceEmbedding.student_id.in_(student_ids)))).all()
+    ) if student_ids else set()
+    return {"class_id": class_id, "items": [{**_clean(row), "face_enrolled": row.id in enrolled_ids} for row in rows]}
 
 
 @router.get("/classrooms", dependencies=[Depends(require_authenticated)])
@@ -457,10 +476,16 @@ async def list_classrooms(skip: int = Query(0, ge=0), limit: int = Query(20, ge=
 
 @router.post("/classrooms", dependencies=[Depends(require_administrator)])
 async def create_classroom(request: ClassroomCreate, user: AuthenticatedUser = Depends(require_administrator), db: AsyncSession = Depends(db_session)):
+    if not await db.get(Building, request.building_id):
+        raise HTTPException(status_code=404, detail="Building not found")
     row = Classroom(**request.model_dump())
     db.add(row)
     await _audit(db, user, "create", "classroom", request.name, request.model_dump())
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Classroom already exists in this building") from exc
     await db.refresh(row)
     return _clean(row)
 
@@ -478,7 +503,11 @@ async def create_camera_stream(camera_id: int, request: StreamCreate, user: Auth
     row = CameraStream(camera_id=camera_id, **request.model_dump())
     db.add(row)
     await _audit(db, user, "create", "camera_stream", camera_id, {"name": request.name})
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Camera stream already exists") from exc
     await db.refresh(row)
     return _clean(row)
 
@@ -553,7 +582,7 @@ async def save_daily_attendance(
     marks = insert(AttendanceRecord)
     await db.execute(marks.on_conflict_do_update(
         index_elements=["session_id", "student_id"],
-        set_={field: getattr(marks.excluded, field) for field in ("state", "recorded_at", "corrected_by")},
+        set_={field: getattr(marks.excluded, field) for field in ("state", "recorded_at", "source", "corrected_by")},
     ), [
         {"session_id": session_id, "class_id": class_id, "student_id": student_id, "state": state,
          "recorded_at": now, "source": "manual", "corrected_by": user.subject}
@@ -596,7 +625,7 @@ async def dashboard_metrics(db: AsyncSession = Depends(db_session)):
     from app.api.v1.camera_lifecycle import _camera_managers
     from datetime import date
     cameras = (await db.execute(select(Camera))).scalars().all()
-    students = (await db.execute(select(Student))).scalars().all()
+    students = (await db.execute(select(Student).where(Student.is_active.is_(True)))).scalars().all()
     classes = (await db.execute(select(Class))).scalars().all()
     today = date.today()
     today_attendance = (await db.execute(select(AttendanceRecord).where(AttendanceRecord.recorded_at >= datetime.combine(today, time.min)))).scalars().all()
@@ -759,9 +788,13 @@ async def list_schools(skip: int = Query(0, ge=0), limit: int = Query(20, ge=1, 
 async def create_school(req: SchoolCreate, user: AuthenticatedUser = Depends(require_administrator), db: AsyncSession = Depends(db_session)):
     school = School(name=req.name, district=req.district, address=req.address)
     db.add(school)
-    await db.flush()
-    await _audit(db, user, "CREATE", "School", school.id, {"name": school.name})
-    await db.commit()
+    try:
+        await db.flush()
+        await _audit(db, user, "CREATE", "School", school.id, {"name": school.name})
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="School already exists") from exc
     return _clean(school)
 
 
@@ -784,11 +817,17 @@ async def list_campuses(school_id: Optional[int] = None, skip: int = Query(0, ge
 
 @router.post("/campuses", dependencies=[Depends(require_administrator)])
 async def create_campus(req: CampusCreate, user: AuthenticatedUser = Depends(require_administrator), db: AsyncSession = Depends(db_session)):
+    if not await db.get(School, req.school_id):
+        raise HTTPException(status_code=404, detail="School not found")
     campus = Campus(school_id=req.school_id, name=req.name, address=req.address)
     db.add(campus)
-    await db.flush()
-    await _audit(db, user, "CREATE", "Campus", campus.id, {"name": campus.name})
-    await db.commit()
+    try:
+        await db.flush()
+        await _audit(db, user, "CREATE", "Campus", campus.id, {"name": campus.name})
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Campus already exists in this school") from exc
     return _clean(campus)
 
 
@@ -803,9 +842,15 @@ async def list_buildings(campus_id: Optional[int] = None, skip: int = Query(0, g
 
 @router.post("/buildings", dependencies=[Depends(require_administrator)])
 async def create_building(req: BuildingCreate, user: AuthenticatedUser = Depends(require_administrator), db: AsyncSession = Depends(db_session)):
+    if not await db.get(Campus, req.campus_id):
+        raise HTTPException(status_code=404, detail="Campus not found")
     building = Building(campus_id=req.campus_id, name=req.name)
     db.add(building)
-    await db.flush()
-    await _audit(db, user, "CREATE", "Building", building.id, {"name": building.name})
-    await db.commit()
+    try:
+        await db.flush()
+        await _audit(db, user, "CREATE", "Building", building.id, {"name": building.name})
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Building already exists in this campus") from exc
     return _clean(building)

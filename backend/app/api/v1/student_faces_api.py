@@ -15,18 +15,14 @@ from app.config import get_settings
 from app.database import get_database
 from app.face_recognition import (
     EmbeddingCipher,
-    FaceQualityChecker,
-    InsightFaceEmbeddingModel,
-    OpenCVFaceDetector,
+    LocalFaceModel,
+    get_local_face_model,
 )
 from app.models.models import Student, StudentFaceEmbedding
 
 
 router = APIRouter(tags=["student-faces"], dependencies=[Depends(require_administrator)])
 _MAX_PHOTO_BYTES = 5 * 1024 * 1024
-_face_detector: OpenCVFaceDetector | None = None
-_embedding_model: InsightFaceEmbeddingModel | None = None
-_quality_checker = FaceQualityChecker()
 
 
 async def get_db_session() -> AsyncSession:
@@ -36,27 +32,11 @@ async def get_db_session() -> AsyncSession:
 
 
 def _extract_face_embedding(image: np.ndarray) -> tuple[np.ndarray, str]:
-    global _face_detector, _embedding_model
-    if _face_detector is None:
-        _face_detector = OpenCVFaceDetector()
-
-    faces = _face_detector.detect(image)
-    if len(faces) != 1:
-        raise ValueError("Upload a clear photo containing exactly one front-facing person")
-
-    detected = faces[0]
-    box = detected.bounding_box
-    crop = image[box.y1:box.y2, box.x1:box.x2]
-    quality = _quality_checker.check(crop, detected)
-    if not quality.passed:
-        raise ValueError(f"Photo quality check failed: {', '.join(quality.reasons)}")
-
-    if _embedding_model is None:
-        _embedding_model = InsightFaceEmbeddingModel()
-    vectors = _embedding_model.embed([crop])
+    model = get_local_face_model()
+    vectors = model.embeddings(image, enrollment=True)
     if not vectors or not vectors[0].size:
         raise ValueError("No usable face was found in the uploaded photo")
-    return vectors[0], _embedding_model.name
+    return vectors[0], LocalFaceModel.name
 
 
 @router.post("/students/{student_id}/face")
@@ -77,7 +57,7 @@ async def enroll_student_face(
     contents = await photo.read(_MAX_PHOTO_BYTES + 1)
     if len(contents) > _MAX_PHOTO_BYTES:
         raise HTTPException(status_code=413, detail="Photo must be 5 MB or smaller")
-    image = cv2.imdecode(np.frombuffer(contents, dtype=np.uint8), cv2.IMREAD_COLOR)
+    image = await asyncio.to_thread(cv2.imdecode, np.frombuffer(contents, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid image")
 
@@ -101,7 +81,10 @@ async def enroll_student_face(
         "ciphertext": encrypted,
     })
     existing = (await db.execute(
-        select(StudentFaceEmbedding).where(StudentFaceEmbedding.student_id == student_id)
+        select(StudentFaceEmbedding).where(
+            StudentFaceEmbedding.student_id == student_id,
+            StudentFaceEmbedding.model_name == model_name,
+        )
     )).scalars().first()
     if existing:
         existing.embedding = stored_embedding

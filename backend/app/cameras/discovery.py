@@ -96,7 +96,6 @@ class OnvifDiscoveryProvider:
                     break
                 text = payload.decode("utf-8", errors="ignore")
                 xaddrs = self._extract_values(text, "XAddrs")
-                device_address = xaddrs[0] if xaddrs else f"http://{address[0]}"
                 found[address[0]] = DiscoveredDevice(
                     device_id=f"onvif:{address[0]}",
                     address=address[0],
@@ -136,17 +135,19 @@ class NetworkCameraDiscovery:
         if network.num_addresses > 1024:
             raise ValueError("Discovery subnet may contain at most 1024 addresses")
         ports = (80, 443, 554, 8080)
+        semaphore = asyncio.Semaphore(64)
 
         async def probe(address: str) -> Optional[str]:
-            for port in ports:
-                try:
-                    reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout_seconds)
-                    writer.close()
-                    await writer.wait_closed()
-                    return address
-                except (OSError, asyncio.TimeoutError):
-                    continue
-            return None
+            async with semaphore:
+                for port in ports:
+                    try:
+                        reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout_seconds)
+                        writer.close()
+                        await writer.wait_closed()
+                        return address
+                    except (OSError, asyncio.TimeoutError):
+                        continue
+                return None
 
         results = await asyncio.gather(*(probe(str(address)) for address in network.hosts()))
         return [address for address in results if address]
@@ -155,12 +156,16 @@ class NetworkCameraDiscovery:
 class CredentialStore:
     """Process-local secret boundary; replace with a vault-backed implementation in production."""
 
-    def __init__(self):
+    def __init__(self, max_entries: int = 256):
         self._secrets: dict[str, tuple[str, SecretStr]] = {}
+        self._max_entries = max_entries
 
     def put(self, username: Optional[str], password: Optional[SecretStr]) -> Optional[str]:
         if not username and not password:
             return None
+        if len(self._secrets) >= self._max_entries:
+            oldest_key = next(iter(self._secrets))
+            self._secrets.pop(oldest_key, None)
         reference = f"camera-credential:{uuid.uuid4()}"
         self._secrets[reference] = (username or "", password or SecretStr(""))
         return reference
@@ -180,15 +185,17 @@ class CameraCompatibilityService:
 
     @staticmethod
     def with_credentials(stream_url: str, username: Optional[str], password: Optional[str]) -> str:
-        if not username:
+        if not username and not password:
             return stream_url
         parsed = urlsplit(stream_url)
-        credentials = f"{quote(username, safe='')}:{quote(password or '', safe='')}"
+        credentials = f"{quote(username or '', safe='')}:{quote(password or '', safe='')}"
         address = parsed.netloc.rsplit("@", 1)[-1]
         return urlunsplit((parsed.scheme, f"{credentials}@{address}", parsed.path, parsed.query, parsed.fragment))
 
     @staticmethod
     def _inspect_stream(source: str | int) -> dict[str, Any]:
+        if isinstance(source, str) and source.strip().isdigit():
+            source = int(source.strip())
         capture = open_webcam(source) if isinstance(source, int) else cv2.VideoCapture(source)
         try:
             if not capture.isOpened():
@@ -207,9 +214,9 @@ class CameraCompatibilityService:
         finally:
             capture.release()
 
-    async def test_health(self, stream_url: str, timeout_seconds: float = 5.0) -> dict[str, Any]:
+    async def test_health(self, stream_url: str, username: Optional[str] = None, password: Optional[str] = None, timeout_seconds: float = 5.0) -> dict[str, Any]:
         started = asyncio.get_running_loop().time()
-        result = await self.test_stream(stream_url, timeout_seconds=timeout_seconds)
+        result = await self.test_stream(stream_url, username=username, password=password, timeout_seconds=timeout_seconds)
         result["checked_at"] = datetime.now(timezone.utc).isoformat()
         result["latency_ms"] = round((asyncio.get_running_loop().time() - started) * 1000, 2)
         result["healthy"] = bool(result.get("compatible"))

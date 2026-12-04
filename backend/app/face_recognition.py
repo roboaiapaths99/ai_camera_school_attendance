@@ -93,7 +93,9 @@ class OpenCVFaceDetector(FaceDetector):
             raise RuntimeError(f"Unable to load face detector: {path}")
 
     def detect(self, image: np.ndarray) -> list[DetectedFace]:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if image is None or image.size == 0:
+            return []
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
         faces = self._cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
         return [DetectedFace(BoundingBox(int(x), int(y), int(x + width), int(y + height), 1.0, "face")) for x, y, width, height in faces]
 
@@ -129,6 +131,9 @@ class InsightFaceEmbeddingModel(FaceEmbeddingModel):
         result = []
         for image in aligned_faces:
             faces = self._app.get(image)
+            if not faces and image is not None and image.size:
+                padded = cv2.copyMakeBorder(image, 48, 48, 48, 48, cv2.BORDER_CONSTANT)
+                faces = self._app.get(padded)
             if not faces:
                 result.append(np.array([], dtype=np.float32))
             else:
@@ -146,6 +151,8 @@ class FaceQualityChecker:
         self.max_occlusion_score = max_occlusion_score
 
     def check(self, face_image: np.ndarray, detected: DetectedFace) -> FaceQuality:
+        if face_image is None or face_image.size == 0:
+            return FaceQuality(False, 0.0, 0, 0.0, 0.0, 0.0, ["insufficient_face_size"])
         gray = cv2.cvtColor(face_image, cv2.COLOR_BGR2GRAY) if len(face_image.shape) == 3 else face_image
         blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         lighting = float(np.mean(gray))
@@ -245,6 +252,56 @@ def get_local_face_model() -> LocalFaceModel:
     return LocalFaceModel()
 
 
+class YuNetFaceDetector(FaceDetector):
+    """Landmark-aware face detector backed by the bundled YuNet ONNX model."""
+
+    def __init__(self, model: Optional[LocalFaceModel] = None):
+        self._model = model or get_local_face_model()
+
+    def detect(self, image: np.ndarray) -> list[DetectedFace]:
+        if image is None or image.size == 0:
+            return []
+        height, width = image.shape[:2]
+        with self._model.lock:
+            self._model.detector.setInputSize((width, height))
+            _, faces = self._model.detector.detect(image)
+        detected: list[DetectedFace] = []
+        for face in faces if faces is not None else ():
+            x, y, w, h = int(face[0]), int(face[1]), int(face[2]), int(face[3])
+            score = float(face[14]) if len(face) > 14 else 1.0
+            landmarks = tuple((float(face[i]), float(face[i + 1])) for i in range(4, 14, 2))
+            detected.append(DetectedFace(BoundingBox(x, y, x + w, y + h, score, "face"), landmarks=landmarks))
+        return detected
+
+
+class LocalFaceEmbeddingAdapter(FaceEmbeddingModel):
+    """Adapter exposing bundled SFace recognizer via the FaceEmbeddingModel interface."""
+
+    name = LocalFaceModel.name
+
+    def __init__(self, model: Optional[LocalFaceModel] = None):
+        self._model = model or get_local_face_model()
+
+    def embed(self, aligned_faces: Sequence[np.ndarray]) -> list[np.ndarray]:
+        result = []
+        for face in aligned_faces:
+            if face is None or not face.size:
+                result.append(np.array([], dtype=np.float32))
+                continue
+            with self._model.lock:
+                h, w = face.shape[:2]
+                self._model.detector.setInputSize((w, h))
+                _, faces = self._model.detector.detect(face)
+                if faces is not None and len(faces) > 0:
+                    aligned = self._model.recognizer.alignCrop(face, faces[0])
+                else:
+                    aligned = cv2.resize(face, (112, 112), interpolation=cv2.INTER_AREA) if (h, w) != (112, 112) else face
+                vector = self._model.recognizer.feature(aligned).reshape(-1)
+            norm = float(np.linalg.norm(vector))
+            result.append((vector.copy() / norm).astype(np.float32) if norm > 0 else np.array([], dtype=np.float32))
+        return result
+
+
 class FaceRecognitionService:
     """Roster-scoped, cached, temporally confirmed recognition."""
 
@@ -259,7 +316,7 @@ class FaceRecognitionService:
         self.recognition_interval_seconds = max(0.0, recognition_interval_seconds)
         self.cache_ttl_seconds = max(0.1, cache_ttl_seconds)
         self._cache: dict[int, tuple[float, RecognitionResult]] = {}
-        self._evidence: dict[int, list[tuple[Optional[int], float]]] = {}
+        self._evidence: dict[int, list[tuple[datetime, Optional[int], float]]] = {}
 
     def recognize(self, image: np.ndarray, track_id: int, person_box: BoundingBox, roster: Sequence[RosterEmbedding], now: Optional[datetime] = None) -> RecognitionResult:
         current = now or datetime.now(timezone.utc)
@@ -292,7 +349,8 @@ class FaceRecognitionService:
         candidate = student_id if similarity >= self.similarity_threshold else None
         evidence = [(seen_at, identity, score) for seen_at, identity, score in self._evidence.get(track_id, []) if (current - seen_at).total_seconds() <= self.cache_ttl_seconds]
         evidence.append((current, candidate, similarity))
-        self._evidence[track_id] = evidence[-self.confirmation_frames:]
+        evidence = evidence[-self.confirmation_frames:]
+        self._evidence[track_id] = evidence
         stable = len(evidence) >= self.confirmation_frames and candidate is not None and all(identity == candidate for _, identity, _ in evidence)
         status = "confirmed" if stable else ("candidate" if candidate is not None else "unknown")
         result = RecognitionResult(track_id, candidate if stable else None, float(similarity), float(similarity), status, quality, current)
@@ -301,6 +359,15 @@ class FaceRecognitionService:
     def expire(self) -> None:
         now = time.monotonic()
         self._cache = {track_id: item for track_id, item in self._cache.items() if now - item[0] < self.cache_ttl_seconds}
+        current_utc = datetime.now(timezone.utc)
+        self._evidence = {
+            track_id: [
+                entry for entry in entries
+                if (current_utc - (entry[0] if entry[0].tzinfo else entry[0].replace(tzinfo=timezone.utc))).total_seconds() <= self.cache_ttl_seconds
+            ]
+            for track_id, entries in self._evidence.items()
+        }
+        self._evidence = {track_id: entries for track_id, entries in self._evidence.items() if entries}
 
     def _store(self, track_id: int, result: RecognitionResult) -> RecognitionResult:
         self._cache[track_id] = (time.monotonic(), result)

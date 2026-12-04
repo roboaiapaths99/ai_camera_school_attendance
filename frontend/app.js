@@ -305,7 +305,17 @@ async function render(feedback = '') {
     return;
   }
   if (version !== pageVersion) return;
-  if (identity.role === 'teacher_staff') return renderTeacher();
+  if (identity.role === 'teacher_staff' || identity.role === 'teacher') return renderTeacher();
+  if (identity.role !== 'admin') {
+    app.innerHTML = `<main class="login"><div class="login-card">
+      ${logo()}
+      <h1>Access restricted</h1>
+      <p role="alert">Your account role (${escape(identity.role)}) does not have access to the operations dashboard.</p>
+      <div class="actions"><button id="sign-out" type="button" class="primary">Sign out</button></div>
+    </div></main>`;
+    app.querySelector('#sign-out').addEventListener('click', signOut);
+    return;
+  }
 
   const key = currentPage();
   const page = pages[key];
@@ -985,7 +995,10 @@ async function students(container) {
             <article style="min-height:0;padding:.65rem .8rem;"><span>Absent</span><strong style="font-size:1.35rem;">${stat.absent}</strong></article>
           </div>`
         : '<p class="muted" style="margin:0;">No attendance marks recorded yet.</p>';
-    }).catch(() => {});
+    }).catch(() => {
+      const target = management.querySelector('#student-att-summary');
+      if (target && target.isConnected) target.innerHTML = '<p class="muted" style="margin:0;">Unable to load attendance summary.</p>';
+    });
     management.querySelector('[data-delete]').onclick = () => {
       message(deleteDialog, '');
       deleteDialog.showModal();
@@ -1282,7 +1295,7 @@ async function attendance(container) {
   }
   selection.classId = groups.some(group => String(group.id) === selection.classId)
     ? selection.classId : String(defaultClass(groups));
-  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="52"/><circle class="ring-progress" id="dashboard-health-arc" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="326.73"/></svg><strong id="dashboard-health-symbol">…</strong><span>Signal strength</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Attendance rate</span></div><strong id="overview-rate-kpi">92%</strong><small>active classroom average</small></article></div>
+  container.innerHTML = `<section class="signal-hero"><div class="signal-copy"><span class="system-live" id="dashboard-health-label"><i></i><span>Checking system</span></span><h2>Attendance at a glance</h2><p>Review classroom activity and open a class register.</p><div class="signal-actions"><a class="button signal-primary" href="#cameras">✓ Take attendance</a><a class="button signal-secondary" href="#students">Open directory</a></div></div><div class="signal-visual"><div class="signal-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="signal-ring" id="dashboard-health-ring" aria-label="System health checking"><svg class="ring-svg" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="52"/><circle class="ring-progress" id="dashboard-health-arc" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="326.73"/></svg><strong id="dashboard-health-symbol">…</strong><span>Signal strength</span></div></div></section><div class="overview-strip"><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Active students</span></div><strong>${directory.total}</strong><small>in the active directory</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg></span><span>Classes scheduled</span></div><strong>${groups.length}</strong><small>available today</small></article><article><div class="kpi-head"><span class="kpi-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg></span><span>Attendance rate</span></div><strong id="overview-rate-kpi">—</strong><small>active classroom average</small></article></div>
     <div class="attendance-workspace">
     <section class="panel attendance-filters">
       <div class="filters">
@@ -1335,7 +1348,6 @@ async function attendance(container) {
   const dashboardHealthRing = container.querySelector('#dashboard-health-ring');
   const dashboardHealthArc = container.querySelector('#dashboard-health-arc');
   const dashboardHealthSymbol = container.querySelector('#dashboard-health-symbol');
-  const dashboardHealthDetails = container.querySelector('#dashboard-health-details');
   const trendWrap = container.querySelector('#trend-chart-wrap');
   const trendRange = container.querySelector('#trend-range');
   const activityList = container.querySelector('#recent-activity-list');
@@ -1396,6 +1408,7 @@ async function attendance(container) {
       }
     } catch {
       renderTrendChart([]);
+      if (rateKpi) rateKpi.textContent = '—';
     }
   }
   loadOverviewSummary();
@@ -1440,19 +1453,12 @@ async function attendance(container) {
         dashboardHealthArc.style.strokeDashoffset = String(326.73 * (1 - pct / 100));
       }
       dashboardHealthRing.setAttribute('aria-label', `Overall system health: ${health.status}`);
-      if (dashboardHealthDetails) {
-        dashboardHealthDetails.innerHTML = `<i></i> ${['database', 'redis', 'ai']
-          .map(name => `${escape(name)}: ${escape(services[name]?.status || 'unknown')}`).join(' · ')}`;
-      }
     } catch (error) {
       if (!container.isConnected) return;
       dashboardHealthLabel.querySelector('span').textContent = 'UNKNOWN';
       dashboardHealthLabel.classList.add('degraded');
       dashboardHealthSymbol.textContent = '?';
       dashboardHealthRing.setAttribute('aria-label', 'System health unavailable');
-      if (dashboardHealthDetails) {
-        dashboardHealthDetails.textContent = `Unable to check system health: ${error.message}`;
-      }
     }
   }
   updateDashboardHealth();
@@ -1931,7 +1937,10 @@ async function cameras(container, version) {
         try {
           const blob = await api(`/camera-setup/${cam.id}/preview`);
           if (blob && img && gridView.isConnected && !gridView.hidden) {
-            img.src = URL.createObjectURL(blob);
+            const url = URL.createObjectURL(blob);
+            img.onload = () => URL.revokeObjectURL(url);
+            img.onerror = () => URL.revokeObjectURL(url);
+            img.src = url;
             img.hidden = false;
             if (msg) msg.hidden = true;
           }
@@ -1988,7 +1997,7 @@ async function cameras(container, version) {
           badge.textContent = 'Waiting for frames';
           badge.classList.remove('online');
           if (hudStatus) { hudStatus.classList.remove('live'); hudStatus.innerHTML = '<i></i> STANDBY'; }
-          status.textContent = 'Waiting for a camera frame?';
+          status.textContent = 'Waiting for a camera frame…';
           status.hidden = false;
           image.hidden = true;
           return;
@@ -2083,7 +2092,7 @@ async function cameras(container, version) {
   await refreshCamera();
 }
 
-app.addEventListener('keydown', event => {
+document.addEventListener('keydown', event => {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
   event.preventDefault();
   app.querySelector('#quick-search-button')?.click();

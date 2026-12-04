@@ -63,6 +63,11 @@ class MultiPersonTracker:
             for track_id in candidates:
                 track = self._tracks[track_id]
                 predicted = self._predicted_box(track.state.bounding_box, track.velocity_x, track.velocity_y)
+                pred_center = self._center(predicted)
+                det_center = self._center(detection)
+                distance = ((det_center[0] - pred_center[0]) ** 2 + (det_center[1] - pred_center[1]) ** 2) ** 0.5
+                if distance > self.max_distance:
+                    continue
                 score = self._iou(predicted, detection)
                 if score >= self.iou_threshold and score > best_score:
                     best_id, best_score = track_id, score
@@ -83,8 +88,9 @@ class MultiPersonTracker:
             previous = track.state.bounding_box
             old_center = self._center(previous)
             new_center = self._center(detection)
-            track.velocity_x = new_center[0] - old_center[0]
-            track.velocity_y = new_center[1] - old_center[1]
+            steps = track.state.missed_frames + 1
+            track.velocity_x = (new_center[0] - old_center[0]) / steps
+            track.velocity_y = (new_center[1] - old_center[1]) / steps
             track.state.bounding_box = detection
             track.state.last_seen = now
             track.state.confidence = detection.confidence
@@ -96,6 +102,8 @@ class MultiPersonTracker:
                 continue
             track = self._tracks[track_id]
             track.state.missed_frames += 1
+            track.velocity_x *= 0.8
+            track.velocity_y *= 0.8
             track.state.current_status = "lost" if track.state.missed_frames <= self.max_missed_frames else "removed"
             if track.state.current_status == "removed":
                 del self._tracks[track_id]

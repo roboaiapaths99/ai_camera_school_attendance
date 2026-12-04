@@ -24,7 +24,7 @@ from app.auth import AuthenticatedUser, require_administrator, require_teacher
 from app.database import get_database
 from app.face_recognition import EmbeddingCipher, LocalFaceModel, get_local_face_model
 from app.logging import get_logger
-from app.models.models import AttendanceRecord, AttendanceSessionRecord, Class, Enrollment, Student, StudentFaceEmbedding
+from app.models.models import AttendanceRecord, AttendanceSessionRecord, Class, Enrollment, StaffAccount, StaffClassAssignment, Student, StudentFaceEmbedding
 
 router = APIRouter(prefix="/classes", tags=["automatic-attendance"], dependencies=[Depends(require_teacher)])
 logger = get_logger(__name__)
@@ -140,8 +140,35 @@ async def _scan(run, class_id, day, manager, model, roster, templates):
         logger.exception("Automatic attendance failed for class %s", class_id)
 
 
+async def _ensure_class_access(db: AsyncSession, user: AuthenticatedUser, class_id: int) -> None:
+    if user.role in {"admin", "teacher"}:
+        return
+    try:
+        staff_id_str, version_str = user.subject.split("-", 1)
+        staff_id, version = int(staff_id_str), int(version_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="Invalid staff token") from exc
+    account = await db.get(StaffAccount, staff_id)
+    if not account or not account.is_active or account.credential_version != version:
+        raise HTTPException(status_code=401, detail="Staff credentials have been revoked")
+    assignment = (await db.execute(
+        select(StaffClassAssignment).where(
+            StaffClassAssignment.staff_id == staff_id,
+            StaffClassAssignment.class_id == class_id,
+        )
+    )).scalar_one_or_none()
+    if not assignment:
+        raise HTTPException(status_code=403, detail="Not assigned to this class")
+
+
 @router.get("/{class_id}/attendance/{day}/automatic")
-async def automatic_status(class_id: int, day: date):
+async def automatic_status(
+    class_id: int,
+    day: date,
+    user: AuthenticatedUser = Depends(require_teacher),
+    db: AsyncSession = Depends(db_session),
+):
+    await _ensure_class_access(db, user, class_id)
     run = runs.get((class_id, day))
     if run:
         return run.status()
@@ -149,7 +176,14 @@ async def automatic_status(class_id: int, day: date):
 
 
 @router.post("/{class_id}/attendance/{day}/automatic")
-async def start_automatic_attendance(class_id: int, day: date, request: AutomaticAttendanceRequest):
+async def start_automatic_attendance(
+    class_id: int,
+    day: date,
+    request: AutomaticAttendanceRequest,
+    user: AuthenticatedUser = Depends(require_teacher),
+    db: AsyncSession = Depends(db_session),
+):
+    await _ensure_class_access(db, user, class_id)
     if not get_settings().biometric_attendance_allowed:
         raise HTTPException(status_code=403, detail="Biometric attendance is disabled. Use the manual register.")
     if day != date.today():
@@ -193,7 +227,13 @@ async def start_automatic_attendance(class_id: int, day: date, request: Automati
 
 
 @router.delete("/{class_id}/attendance/{day}/automatic")
-async def stop_automatic_attendance(class_id: int, day: date):
+async def stop_automatic_attendance(
+    class_id: int,
+    day: date,
+    user: AuthenticatedUser = Depends(require_teacher),
+    db: AsyncSession = Depends(db_session),
+):
+    await _ensure_class_access(db, user, class_id)
     async with start_lock:
         run = runs.get((class_id, day))
         if not run:
@@ -243,5 +283,5 @@ async def clear_daily_marks(
 async def stop_all_runs():
     for run in runs.values():
         run.stop.set()
-    await asyncio.gather(*(run.task for run in runs.values() if run.task is not None))
+    await asyncio.gather(*(run.task for run in runs.values() if run.task is not None), return_exceptions=True)
     runs.clear()

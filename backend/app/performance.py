@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import random
-import time
 import tracemalloc
 from dataclasses import dataclass, asdict
 from statistics import mean
@@ -53,6 +52,9 @@ class SyntheticEdgeBenchmark:
         max_depth = 0
         next_consume = [0.0] * cameras
         reconnect_time = None
+        already_tracing = tracemalloc.is_tracing()
+        if not already_tracing:
+            tracemalloc.start()
         frame_count = int(self.duration_seconds * source_fps)
         for index in range(frame_count):
             now = index * step
@@ -61,6 +63,8 @@ class SyntheticEdgeBenchmark:
                 disconnect_end = disconnect_start + min(0.2, self.duration_seconds / 4)
                 if scenario == "E" and disconnect_start <= now < disconnect_end:
                     queue_depth[camera] = 0
+                    if next_consume[camera] < now:
+                        next_consume[camera] = now
                     if reconnect_time is None:
                         reconnect_time = 180.0
                     continue
@@ -81,7 +85,10 @@ class SyntheticEdgeBenchmark:
                     next_consume[camera] += consume_step
 
         latency_growth = (mean(latencies[-max(1, len(latencies) // 4):]) - mean(latencies[:max(1, len(latencies) // 4)])) if latencies else 0.0
-        memory = self._memory_mb()
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        if not already_tracing:
+            tracemalloc.stop()
+        memory = peak_bytes / (1024 * 1024)
         p50, p95, p99 = self._percentile(latencies, 50), self._percentile(latencies, 95), self._percentile(latencies, 99)
         passed = bool(latencies) and latency_growth < 100.0 and max_depth <= 3
         return BenchmarkResult(
@@ -113,8 +120,11 @@ class SyntheticEdgeBenchmark:
         try:
             import pynvml
             pynvml.nvmlInit()
-            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-            return float(pynvml.nvmlDeviceGetUtilizationRates(handle).gpu)
+            try:
+                handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+                return float(pynvml.nvmlDeviceGetUtilizationRates(handle).gpu)
+            finally:
+                pynvml.nvmlShutdown()
         except Exception:
             return None
 

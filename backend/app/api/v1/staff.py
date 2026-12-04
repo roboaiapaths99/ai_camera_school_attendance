@@ -54,8 +54,11 @@ async def assigned(class_id: int, account: StaffAccount, db: AsyncSession):
 async def list_staff(db: AsyncSession = Depends(db_session)):
     rows = (await db.scalars(select(StaffAccount).order_by(StaffAccount.id))).all()
     assignments = (await db.execute(select(StaffClassAssignment.staff_id, StaffClassAssignment.class_id))).all()
+    by_staff: dict[int, list[int]] = {}
+    for staff_id, class_id in assignments:
+        by_staff.setdefault(staff_id, []).append(class_id)
     return [{"id": row.id, "username": row.username, "display_name": row.display_name,
-             "is_active": row.is_active, "class_ids": [c for s, c in assignments if s == row.id]} for row in rows]
+             "is_active": row.is_active, "class_ids": by_staff.get(row.id, [])} for row in rows]
 
 
 @router.post("/staff", dependencies=[Depends(require_administrator)], status_code=201)
@@ -100,9 +103,13 @@ async def assign_classes(staff_id: int, request: Assignments, db: AsyncSession =
     existing = set((await db.scalars(select(Class.id).where(Class.id.in_(ids)))).all())
     if existing != ids:
         raise HTTPException(status_code=422, detail="One or more classes do not exist")
-    await db.execute(delete(StaffClassAssignment).where(StaffClassAssignment.staff_id == staff_id))
-    db.add_all([StaffClassAssignment(staff_id=staff_id, class_id=class_id) for class_id in ids])
-    await db.commit()
+    try:
+        await db.execute(delete(StaffClassAssignment).where(StaffClassAssignment.staff_id == staff_id))
+        db.add_all([StaffClassAssignment(staff_id=staff_id, class_id=class_id) for class_id in ids])
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Conflicting staff class assignment") from exc
     return {"class_ids": sorted(ids)}
 
 

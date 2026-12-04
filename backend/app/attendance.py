@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import uuid
+
+logger = logging.getLogger(__name__)
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -110,6 +113,7 @@ class AttendanceEngine:
         self.camera_classes: dict[int, int] = {}
         self._observations: dict[tuple[str, int], list[AttendanceObservation]] = {}
         self.events: dict[tuple[str, int], AttendanceEvent] = {}
+        self.rejected_events: dict[tuple[str, int], AttendanceEvent] = {}
         self.audit: list[AttendanceAuditEntry] = []
 
     def map_camera_to_class(self, camera_id: int, class_id: int) -> None:
@@ -160,6 +164,8 @@ class AttendanceEngine:
             observation = await self._queue.get()
             try:
                 await self._process(observation)
+            except Exception as exc:
+                logger.warning("Attendance worker failed to process observation: %s", exc)
             finally:
                 self._queue.task_done()
 
@@ -205,13 +211,28 @@ class AttendanceEngine:
         return self._manual_change(session_id, student_id, state, actor, reason, "manual_correction")
 
     def _manual_change(self, session_id: str, student_id: int, state: AttendanceState, actor: str, reason: str, action: str) -> AttendanceEvent:
-        event = self.events[(session_id, student_id)]
+        session = self._get_session(session_id)
+        key = (session_id, student_id)
+        event = self.events.get(key)
+        if event is None:
+            now = datetime.now(timezone.utc)
+            event = AttendanceEvent(
+                str(uuid.uuid4()), session_id, next(iter(session.camera_ids), 0),
+                session.class_id, 0, student_id, AttendanceState.UNSEEN, 1.0, now, source="manual",
+            )
+            self.events[key] = event
         previous = event.state
         event.state = AttendanceState.MANUALLY_CORRECTED if state in {AttendanceState.PRESENT, AttendanceState.LATE} else state
         event.source = "manual"
         event.reason = reason
         event.version += 1
         self._audit(event, action, actor, previous, event.state, reason)
+        try:
+            loop = asyncio.get_running_loop()
+            if self._persist:
+                loop.create_task(self._persist_event(event))
+        except RuntimeError:
+            pass
         return event
 
     def override(self, session_id: str, student_id: int, state: AttendanceState, actor: str, reason: str) -> AttendanceEvent:
@@ -221,21 +242,21 @@ class AttendanceEngine:
         return [event for event in self.events.values() if event.session_id == session_id]
 
     def _record_unknown(self, session: AttendanceSession, observation: AttendanceObservation) -> AttendanceEvent:
-        key = (session.session_id, -observation.track_id)
-        if key not in self.events:
+        key = (session.session_id, observation.track_id)
+        if key not in self.rejected_events:
             event = AttendanceEvent(
                 str(uuid.uuid4()), session.session_id, observation.camera_id,
                 observation.class_id, observation.track_id, None,
                 AttendanceState.REJECTED, observation.confidence,
                 observation.timestamp, source="camera", reason="unknown_student",
             )
-            self.events[key] = event
+            self.rejected_events[key] = event
             self.audit.append(AttendanceAuditEntry(
                 str(uuid.uuid4()), event.event_id, "unknown_student", "system",
                 datetime.now(timezone.utc), None, AttendanceState.REJECTED,
                 "recognition did not identify a student",
             ))
-        return replace(self.events[key])
+        return replace(self.rejected_events[key])
 
     async def _persist_event(self, event: AttendanceEvent) -> None:
         if self._persist:
@@ -248,7 +269,16 @@ class AttendanceEngine:
 
     def _session_for(self, observation: AttendanceObservation) -> Optional[AttendanceSession]:
         mapped_class = self.camera_classes.get(observation.camera_id, observation.class_id)
-        return next((session for session in self.sessions.values() if session.class_id == mapped_class and (session.status == "active" or session.starts_at <= observation.timestamp)), None)
+        candidates = [
+            session for session in self.sessions.values()
+            if session.class_id == mapped_class
+            and session.status in {"active", "scheduled"}
+            and (session.ends_at is None or observation.timestamp <= session.ends_at)
+        ]
+        active = next((session for session in candidates if session.status == "active"), None)
+        if active is not None:
+            return active
+        return next((session for session in candidates if session.starts_at <= observation.timestamp), None)
 
     def _get_session(self, session_id: str) -> AttendanceSession:
         if session_id not in self.sessions:

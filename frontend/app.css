@@ -47,8 +47,6 @@ button:hover:not(:disabled), .button:hover { background: #d6e1f5; }
 button:disabled { opacity: .56; cursor: default; }
 .primary { background: var(--blue); color: #111a32; }
 .primary:hover:not(:disabled), .button.primary:hover { background: #b5cffa; }
-#create-class .primary, .enroll-form .primary { background: linear-gradient(125deg, #9aeddd, #7ce1a8); }
-#create-class .primary:hover:not(:disabled), .enroll-form .primary:hover:not(:disabled) { background: #a7f2cf; }
 
 label { display: grid; min-width: 0; gap: .4rem; color: #334260; font-size: .94rem; font-weight: 600; }
 input, select {
@@ -2275,10 +2273,18 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 [data-theme="dark"] .metric,
 [data-theme="dark"] .staff-card,
 [data-theme="dark"] .overview-date,
+[data-theme="dark"] .teacher-toolbar,
+[data-theme="dark"] .login-card,
 [data-theme="dark"] .system-health-dialog,
 [data-theme="dark"] .command-dialog,
 [data-theme="dark"] .drawer-panel {
   background: linear-gradient(180deg, #19172d 0%, #151325 100%);
+  border-color: var(--ui-border);
+  color: var(--ui-ink);
+}
+
+[data-theme="dark"] .teacher-stat {
+  background: #1d1a34;
   border-color: var(--ui-border);
   color: var(--ui-ink);
 }

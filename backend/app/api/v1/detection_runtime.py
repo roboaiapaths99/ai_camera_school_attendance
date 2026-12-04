@@ -1,9 +1,12 @@
 """Runtime controls and diagnostics for real-time person detection."""
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from typing import Optional
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -17,8 +20,11 @@ from app.face_recognition import (
     EmbeddingCipher,
     FaceRecognitionService,
     InsightFaceEmbeddingModel,
+    LocalFaceEmbeddingAdapter,
+    LocalFaceModel,
     OpenCVFaceDetector,
     RosterEmbedding,
+    YuNetFaceDetector,
 )
 from app.models.models import Student, StudentFaceEmbedding
 from app.tracking import MultiPersonTracker
@@ -38,14 +44,26 @@ class DetectionStartRequest(BaseModel):
     max_missed_frames: int = Field(10, ge=1, le=120)
 
 
+def _validated_model_path(model_path: Optional[str]) -> Optional[str]:
+    if not model_path:
+        return None
+    backend_root = Path(__file__).resolve().parents[3]
+    candidate = (backend_root / model_path).resolve() if not Path(model_path).is_absolute() else Path(model_path).resolve()
+    if not candidate.is_relative_to(backend_root) or candidate.suffix.lower() not in {".pt", ".onnx"} or not candidate.is_file():
+        raise HTTPException(status_code=422, detail="Invalid detection model path")
+    return str(candidate)
+
+
 @router.post("/{camera_id}/start", dependencies=[Depends(require_administrator)])
 async def start_detection(camera_id: int, request: DetectionStartRequest):
     manager = await get_camera_manager(camera_id)
     if not manager:
         raise HTTPException(status_code=404, detail="Camera is not connected")
     worker = _workers.get(camera_id)
-    if worker:
+    if worker and worker._task and not worker._task.done():
         return {"camera_id": camera_id, "status": "already_running"}
+    if worker:
+        _workers.pop(camera_id, None)
 
     face_roster: list[RosterEmbedding] = []
     student_names: dict[int, str] = {}
@@ -58,8 +76,16 @@ async def start_detection(camera_id: int, request: DetectionStartRequest):
             rows = (await session.execute(
                 select(StudentFaceEmbedding, Student)
                 .join(Student, Student.id == StudentFaceEmbedding.student_id)
-                .where(Student.is_active.is_(True), StudentFaceEmbedding.model_name == InsightFaceEmbeddingModel.name)
+                .where(Student.is_active.is_(True), StudentFaceEmbedding.model_name == LocalFaceModel.name)
             )).all()
+            selected_model = "local"
+            if not rows:
+                rows = (await session.execute(
+                    select(StudentFaceEmbedding, Student)
+                    .join(Student, Student.id == StudentFaceEmbedding.student_id)
+                    .where(Student.is_active.is_(True), StudentFaceEmbedding.model_name == InsightFaceEmbeddingModel.name)
+                )).all()
+                selected_model = "insightface"
     if rows:
         try:
             cipher = EmbeddingCipher()
@@ -70,20 +96,23 @@ async def start_detection(camera_id: int, request: DetectionStartRequest):
                     cipher.decrypt(payload["ciphertext"], payload["dimensions"]),
                 ))
                 student_names[student.id] = f"{student.first_name} {student.last_name}"
+            detector = YuNetFaceDetector() if selected_model == "local" else OpenCVFaceDetector()
+            embedding_model = LocalFaceEmbeddingAdapter() if selected_model == "local" else InsightFaceEmbeddingModel()
             face_recognizer = FaceRecognitionService(
-                OpenCVFaceDetector(),
-                InsightFaceEmbeddingModel(),
+                detector,
+                embedding_model,
             )
             face_status = f"Ready with {len(face_roster)} enrolled student(s)"
-        except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        except (RuntimeError, ValueError, KeyError, json.JSONDecodeError, InvalidToken) as exc:
             face_roster.clear()
             student_names.clear()
             face_status = f"Unavailable: {exc}"
 
     try:
+        safe_model_path = _validated_model_path(request.model_path)
         worker = RealTimeDetectionWorker(
             manager,
-            load_detection_model(request.model_path, request.device),
+            load_detection_model(safe_model_path, request.device),
             request.confidence_threshold,
             request.batch_size,
             request.debug_overlay,
@@ -163,6 +192,12 @@ async def active_tracks(camera_id: int):
         return {"camera_id": camera_id, "running": False, "tracks": []}
     return {
         "camera_id": camera_id,
-        "running": True,
+        "running": worker._task is not None and not worker._task.done(),
         "tracks": [track.to_dict() for track in worker.latest_tracks],
     }
+
+
+async def stop_all_workers() -> None:
+    workers = list(_workers.values())
+    _workers.clear()
+    await asyncio.gather(*(worker.stop() for worker in workers), return_exceptions=True)

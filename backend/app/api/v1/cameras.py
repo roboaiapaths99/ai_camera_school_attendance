@@ -37,7 +37,8 @@ async def create_camera(
         service = CameraService(db)
         return await service.create_camera(camera_data)
     except DatabaseError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Camera database operation failed: %s", e)
+        raise HTTPException(status_code=500, detail="Database operation failed")
     except Exception as e:
         logger.error(f"Unexpected error creating camera: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -55,7 +56,8 @@ async def get_camera(
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except DatabaseError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Camera database operation failed: %s", e)
+        raise HTTPException(status_code=500, detail="Database operation failed")
     except Exception as e:
         logger.error(f"Unexpected error getting camera: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -73,7 +75,8 @@ async def list_cameras(
         cameras, total = await service.list_cameras(skip=skip, limit=limit)
         return CameraListResponse(total=total, items=cameras)
     except DatabaseError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Camera database operation failed: %s", e)
+        raise HTTPException(status_code=500, detail="Database operation failed")
     except Exception as e:
         logger.error(f"Unexpected error listing cameras: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -92,7 +95,8 @@ async def update_camera(
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except DatabaseError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Camera database operation failed: %s", e)
+        raise HTTPException(status_code=500, detail="Database operation failed")
     except Exception as e:
         logger.error(f"Unexpected error updating camera: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -105,12 +109,22 @@ async def delete_camera(
 ):
     """Delete a camera."""
     try:
+        from app.api.v1 import camera_lifecycle, detection_runtime
+
+        worker = detection_runtime._workers.pop(camera_id, None)
+        if worker:
+            await worker.stop()
+        async with camera_lifecycle._get_camera_lock(camera_id):
+            manager = camera_lifecycle._camera_managers.pop(camera_id, None)
+            if manager:
+                await manager.disconnect()
         service = CameraService(db)
         await service.delete_camera(camera_id)
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except DatabaseError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Camera database operation failed: %s", e)
+        raise HTTPException(status_code=500, detail="Database operation failed")
     except Exception as e:
         logger.error(f"Unexpected error deleting camera: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")

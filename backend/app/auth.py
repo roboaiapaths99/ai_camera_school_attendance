@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import secrets
 from time import time
 from dataclasses import dataclass
@@ -24,11 +25,18 @@ _development_secret = secrets.token_hex(32)
 
 
 def _secret() -> str:
-    return read_secret("AUTH_SECRET") or _development_secret
+    secret = read_secret("AUTH_SECRET")
+    if secret:
+        return secret
+    if os.getenv("ENVIRONMENT", "development") == "production":
+        raise RuntimeError("AUTH_SECRET or AUTH_SECRET_FILE must be configured in production")
+    return _development_secret
 
 
 def issue_token(subject: str, role: str) -> str:
     """Issue a compact HMAC bearer token for trusted bootstrap/admin tooling."""
+    if ":" in subject or ":" in role:
+        raise ValueError("Token subject and role must not contain ':'")
     expires_at = int(time()) + 8 * 60 * 60
     payload = f"{subject}:{role}:{expires_at}"
     signature = hmac.new(_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()
@@ -59,6 +67,6 @@ def require_roles(*roles: str) -> Callable:
     return dependency
 
 
-require_authenticated = require_roles("admin", "teacher", "operator", "viewer")
+require_authenticated = require_roles("admin", "teacher", "teacher_staff", "operator", "viewer")
 require_administrator = require_roles("admin")
-require_teacher = require_roles("admin", "teacher")
+require_teacher = require_roles("admin", "teacher", "teacher_staff")

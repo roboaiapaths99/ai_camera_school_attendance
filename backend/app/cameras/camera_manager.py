@@ -124,7 +124,7 @@ class CameraConnectionManager:
                 self._monitor_task.cancel()
                 try:
                     await asyncio.wait_for(self._monitor_task, timeout=2.0)
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, asyncio.TimeoutError):
                     pass
             
             # Disconnect camera

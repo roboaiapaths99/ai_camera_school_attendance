@@ -98,11 +98,10 @@ class CameraService:
             if not camera:
                 raise NotFoundError(f"Camera {camera_id} not found")
             
-            # Update fields
+            # Update fields (explicitly allow clearing nullable fields with None)
             update_dict = update_data.model_dump(exclude_unset=True)
             for key, value in update_dict.items():
-                if value is not None:
-                    setattr(camera, key, value)
+                setattr(camera, key, value)
             
             camera.updated_at = datetime.utcnow()
             await self.db.commit()
@@ -156,8 +155,7 @@ class CameraService:
                 raise NotFoundError(f"Camera {camera_id} not found")
             
             camera.status = status
-            if last_error:
-                camera.last_error = last_error
+            camera.last_error = last_error
             
             camera.updated_at = datetime.utcnow()
             await self.db.commit()

@@ -22,9 +22,9 @@ from app.database import get_database
 from app.models.schemas import CameraCreate, CameraResponse, CameraTypeSchema
 from app.services.camera_service import CameraService
 from app.api.v1.camera_lifecycle import get_camera_manager
-from app.auth import require_authenticated, require_administrator
+from app.auth import require_administrator
 
-router = APIRouter(prefix="/camera-setup", tags=["camera-setup"], dependencies=[Depends(require_authenticated)])
+router = APIRouter(prefix="/camera-setup", tags=["camera-setup"], dependencies=[Depends(require_administrator)])
 discovery = NetworkCameraDiscovery()
 compatibility = CameraCompatibilityService()
 credentials = CredentialStore()
@@ -141,9 +141,12 @@ async def inspect_onvif_media(request: OnvifMediaRequest):
 @router.post("/test-connection", dependencies=[Depends(require_administrator)])
 async def test_connection(request: ConnectionTestRequest):
     """TEST CONNECTION: verify that a device exposes a reachable service."""
-    host = request.address.removeprefix("http://").removeprefix("https://").split("/")[0]
+    raw = request.address.strip()
+    parsed = urlsplit(raw if "://" in raw else f"rtsp://{raw}")
+    host = parsed.hostname or raw.split("/")[0].split(":")[0]
+    port = parsed.port or 554
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, 554), 5.0)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 5.0)
         writer.close()
         await writer.wait_closed()
         credential_ref = credentials.put(request.username, request.password)
@@ -171,15 +174,27 @@ async def test_stream(request: CameraSourceRequest):
 @router.post("/compatibility", dependencies=[Depends(require_administrator)])
 async def compatibility_test(request: StreamTestRequest):
     """Run the camera-agnostic codec, resolution, FPS, and transport test."""
-    return {"workflow_step": "compatibility", **await compatibility.test_stream(
-        request.stream_url, request.username, _secret_value(request.password)
-    )}
+    _validate_camera_source(CameraTypeSchema.RTSP, request.stream_url)
+    try:
+        result = await compatibility.test_stream(
+            request.stream_url, request.username, _secret_value(request.password)
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Timed out waiting for a camera frame") from exc
+    return {"workflow_step": "compatibility", **result}
 
 
 @router.post("/health", dependencies=[Depends(require_administrator)])
 async def health_test(request: StreamTestRequest):
     """Run a live health check against the configured stream."""
-    return {"workflow_step": "health", **await compatibility.test_health(request.stream_url)}
+    _validate_camera_source(CameraTypeSchema.RTSP, request.stream_url)
+    try:
+        result = await compatibility.test_health(
+            request.stream_url, request.username, _secret_value(request.password)
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Timed out waiting for a camera frame") from exc
+    return {"workflow_step": "health", **result}
 
 
 @router.post("/save", response_model=CameraResponse, status_code=201, dependencies=[Depends(require_administrator)])

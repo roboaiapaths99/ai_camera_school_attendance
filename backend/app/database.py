@@ -117,10 +117,16 @@ def _apply_column_defaults(obj: Any, now: datetime, *, apply_onupdate: bool = Fa
     for column in inspect(obj.__class__).columns:
         value = getattr(obj, column.key, None)
         default = column.default
-        if value is None and default is not None and default.is_scalar:
-            setattr(obj, column.key, default.arg)
-            value = default.arg
-            changed = True
+        if value is None and default is not None:
+            if default.is_scalar:
+                setattr(obj, column.key, default.arg)
+                value = default.arg
+                changed = True
+            elif default.is_callable:
+                computed = default.arg(None)
+                setattr(obj, column.key, computed)
+                value = computed
+                changed = True
         if not isinstance(column.type, DateTime):
             continue
         server_default = getattr(column.server_default, "arg", None)
@@ -155,6 +161,8 @@ def _constant(expression):
     literals = {"true": True, "false": False, "null": None}
     if getattr(expression, "__visit_name__", None) in literals:
         return literals[expression.__visit_name__]
+    if isinstance(expression, FunctionElement) and getattr(expression, "name", None) == "now":
+        return datetime.now(timezone.utc).replace(tzinfo=None)
     raise NotImplementedError(f"Unsupported MongoDB comparison value: {type(expression).__name__}")
 
 
@@ -625,6 +633,7 @@ class Database:
     async def close(self) -> None:
         if self.client:
             self.client.close()
+            self.client = None
             self.mongo = None
 
     @asynccontextmanager

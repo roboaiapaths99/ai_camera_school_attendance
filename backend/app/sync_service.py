@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Protocol
 
@@ -33,8 +33,10 @@ class OfflineCloudSync:
 
     def __init__(self, client: Optional[CloudSyncClient] = None, max_queue_size: int = 10000):
         self.client = client
+        self.max_queue_size = max_queue_size
         self._queue: asyncio.Queue[SyncItem] = asyncio.Queue(maxsize=max_queue_size)
         self._items: dict[str, SyncItem] = {}
+        self._retry_tasks: set[asyncio.Task] = set()
         self._task: Optional[asyncio.Task] = None
         self._stop = asyncio.Event()
 
@@ -48,6 +50,10 @@ class OfflineCloudSync:
         if existing:
             return existing
         item = SyncItem(len(self._items) + 1, entity_type, entity_id, payload, key)
+        if len(self._items) >= self.max_queue_size:
+            synced_keys = [k for k, v in self._items.items() if v.synced_at is not None]
+            for k in synced_keys[: max(1, len(self._items) - self.max_queue_size + 1)]:
+                self._items.pop(k, None)
         self._items[key] = item
         await self._queue.put(item)
         return item
@@ -59,6 +65,9 @@ class OfflineCloudSync:
 
     async def stop(self) -> None:
         self._stop.set()
+        for retry_task in list(self._retry_tasks):
+            retry_task.cancel()
+        self._retry_tasks.clear()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -66,20 +75,30 @@ class OfflineCloudSync:
             except asyncio.CancelledError:
                 pass
 
+    async def _requeue_after_delay(self, item: SyncItem, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            if not self._stop.is_set() and not item.synced_at:
+                await self._queue.put(item)
+        except asyncio.CancelledError:
+            pass
+
     async def _run(self) -> None:
         while not self._stop.is_set():
             item = await self._queue.get()
             try:
                 if self.client:
                     await self.client.send(item)
-                    item.synced_at = datetime.now(timezone.utc)
+                    item.synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     item.last_error = None
             except Exception as exc:
                 item.attempts += 1
                 item.last_error = str(exc)
-                await asyncio.sleep(min(60, 2 ** min(item.attempts, 5)))
-                if not item.synced_at and not self._queue.full():
-                    await self._queue.put(item)
+                delay = min(60, 2 ** min(item.attempts, 5))
+                if not item.synced_at:
+                    task = asyncio.create_task(self._requeue_after_delay(item, delay))
+                    self._retry_tasks.add(task)
+                    task.add_done_callback(self._retry_tasks.discard)
             finally:
                 self._queue.task_done()
 
@@ -147,7 +166,7 @@ class DatabaseSyncOutbox:
                 item = SyncItem(row.id, row.entity_type, row.entity_id, json.loads(row.payload), row.idempotency_key, row.attempts, row.synced_at, row.last_error)
                 try:
                     await self.client.send(item)
-                    row.synced_at = datetime.now(timezone.utc)
+                    row.synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     row.last_error = None
                     synced += 1
                 except Exception as exc:

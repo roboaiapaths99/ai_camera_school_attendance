@@ -2,6 +2,7 @@
 Structured logging configuration.
 Provides JSON or plain text logging with correlation IDs and timestamps.
 """
+import contextvars
 import json
 import logging
 import sys
@@ -22,7 +23,7 @@ class CorrelationIDFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """Add correlation ID to the record."""
         if not hasattr(record, "correlation_id"):
-            record.correlation_id = self.correlation_id or str(uuid.uuid4())
+            record.correlation_id = RequestContextVar.get_correlation_id() or self.correlation_id or str(uuid.uuid4())
         return True
     
     def set_correlation_id(self, correlation_id: str) -> None:
@@ -114,16 +115,16 @@ def get_logger(name: str) -> logging.LoggerAdapter:
 
 
 class RequestContextVar:
-    """Thread-safe storage for request context."""
-    
-    _correlation_id: str | None = None
-    
+    """Async- and thread-safe storage for request context."""
+
+    _correlation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("correlation_id", default=None)
+
     @classmethod
     def set_correlation_id(cls, correlation_id: str) -> None:
         """Set the correlation ID."""
-        cls._correlation_id = correlation_id
-    
+        cls._correlation_id.set(correlation_id)
+
     @classmethod
     def get_correlation_id(cls) -> str | None:
         """Get the correlation ID."""
-        return cls._correlation_id
+        return cls._correlation_id.get()

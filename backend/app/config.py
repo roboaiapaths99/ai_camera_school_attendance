@@ -45,7 +45,7 @@ class DatabaseSettings(BaseSettings):
     @property
     def mongo_url(self) -> str:
         """MongoDB connection URI, including optional credentials."""
-        configured_url = read_secret("DB_URI") or os.getenv("MONGODB_URI")
+        configured_url = read_secret("DB_URI") or read_secret("MONGODB_URI")
         if configured_url:
             return configured_url
         if self.user:
@@ -128,12 +128,12 @@ class Settings(BaseSettings):
         default="development",
         description="Environment mode"
     )
-    debug: bool = Field(default=False, description="Debug mode")
+    debug: bool | None = Field(default=None, description="Debug mode")
     
     # Server
     host: str = Field(default="127.0.0.1", description="Server host")
     port: int = Field(default=8000, description="Server port")
-    reload: bool = Field(default=False, description="Auto-reload on code changes")
+    reload: bool | None = Field(default=None, description="Auto-reload on code changes")
     
     # Sub-settings
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
@@ -147,6 +147,7 @@ class Settings(BaseSettings):
     frame_age_healthy_ms: float = Field(default=250.0, gt=0)
     frame_age_degraded_ms: float = Field(default=500.0, gt=0)
     frame_age_warning_ms: float = Field(default=1000.0, gt=0)
+    cors_origins: str = Field(default="https://ai-attendance.technula.com")
     
     @property
     def biometric_attendance_allowed(self) -> bool:
@@ -156,20 +157,20 @@ class Settings(BaseSettings):
 
     @validator("debug", pre=True, always=True)
     def set_debug(cls, v, values):
-        """Enable debug mode in development."""
+        """Default debug mode to True in development unless explicitly set."""
         environment = values.get("environment", "development")
-        if environment == "development":
-            return True
+        if v is None:
+            return environment == "development"
         if isinstance(v, str) and v.lower() not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
             return False
         return v
     
     @validator("reload", pre=True, always=True)
     def set_reload(cls, v, values):
-        """Enable reload in development."""
+        """Default reload to True in development unless explicitly set."""
         environment = values.get("environment", "development")
-        if environment == "development":
-            return True
+        if v is None:
+            return environment == "development"
         if isinstance(v, str) and v.lower() not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
             return False
         return v
@@ -210,7 +211,7 @@ def validate_production_settings(settings: Settings) -> None:
     tls = options.get("tls", options.get("ssl", [str(mongo.scheme == "mongodb+srv").lower()]))
     insecure_options = ("tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames")
     if not mongo.username or not mongo.password or tls != ["true"] or any(
-        "true" in options.get(option, []) for option in insecure_options
+        any(val in {"true", "1", "yes"} for val in options.get(option, [])) for option in insecure_options
     ):
         raise RuntimeError("Production MongoDB requires authenticated access and verified TLS")
     if settings.redis.mode != "disabled" and (

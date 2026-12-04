@@ -27,6 +27,9 @@ COPY backend/face_models ./face_models
 COPY backend/yolo11n.pt ./yolo11n.pt
 COPY frontend ./frontend
 
+RUN useradd --create-home --shell /bin/bash appuser && chown -R appuser:appuser /app
+USER appuser
+
 # Expose port
 EXPOSE 8000
 

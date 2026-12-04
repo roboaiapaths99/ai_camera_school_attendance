@@ -181,21 +181,30 @@ class RealtimeStreamPipeline:
             for frame in frames:
                 frame.processing_start_timestamp = processing_start
                 frame.frame_age_at_processing_ms = max(0.0, (processing_start - (frame.local_capture_timestamp or frame.timestamp)).total_seconds() * 1000.0)
+                frame.queue_latency_ms = frame.frame_age_at_processing_ms
+                self._latency_samples.queue.append(frame.frame_age_at_processing_ms)
+                self._latency_samples.end_to_end.append(frame.frame_age_at_processing_ms)
             if frames:
                 self._stats["frame_age_at_processing_start_ms"] = frames[-1].frame_age_at_processing_ms
             self._stats["processed_frames"] = int(self._stats["processed_frames"]) + len(frames)
             self._stats["buffer_depth"] = 0
+            now_mono = time.monotonic()
+            if self._last_processing_time is not None:
+                elapsed = now_mono - self._last_processing_time
+                if elapsed > 0:
+                    self._stats["current_processing_fps"] = len(frames) / elapsed
+            self._last_processing_time = now_mono
             return frames
 
     def mark_processed(self, frame: Optional[FrameData], processing_latency_ms: Optional[float] = None) -> Optional[FrameData]:
         """Record AI processing timing for a frame."""
         if frame is None:
             return None
-        if processing_latency_ms is not None:
-            self._latency_samples.processing.append(float(processing_latency_ms))
-            self._stats["processing_latency_ms"] = self._average(self._latency_samples.processing)
-        self._stats["processed_frames"] = int(self._stats["processed_frames"]) + 1
-        return frame
+        with self._lock:
+            if processing_latency_ms is not None:
+                self._latency_samples.processing.append(float(processing_latency_ms))
+                self._stats["processing_latency_ms"] = self._average(self._latency_samples.processing)
+            return frame
 
     @property
     def stats(self) -> Dict[str, float | int | str | bool | None]:
@@ -233,10 +242,11 @@ class RealtimeStreamPipeline:
         return ordered[min(len(ordered) - 1, round((percentile / 100) * (len(ordered) - 1)))]
 
     def diagnostics(self) -> Dict[str, object]:
+        stats = self.get_stats()
         return {
             "camera_id": self.camera_id,
-            "stream_status": "healthy" if self._stats.get("watchdog_ok", True) else "degraded",
-            **self.get_stats(),
+            "stream_status": "healthy" if stats.get("watchdog_ok", True) else "degraded",
+            **stats,
         }
 
 

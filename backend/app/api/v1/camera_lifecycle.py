@@ -12,8 +12,9 @@ from app.database import get_database
 from app.cameras.camera_manager import CameraConnectionManager
 from app.cameras.base_camera import CameraConfig, CameraType
 from app.cameras.discovery import CameraCompatibilityService
-from app.models.models import Camera
+from app.models.models import Camera, CameraStatus
 from app.models.schemas import CameraResponse
+from app.services.camera_service import CameraService
 from app.core.exceptions import NotFoundError, DatabaseError, ValidationError
 from app.logging import get_logger
 from app.config import get_settings
@@ -25,6 +26,11 @@ logger = get_logger(__name__)
 # Global camera managers (in-memory mapping)
 # In production, this would be managed by a proper service/factory
 _camera_managers: Dict[int, CameraConnectionManager] = {}
+_camera_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _get_camera_lock(camera_id: int) -> asyncio.Lock:
+    return _camera_locks.setdefault(camera_id, asyncio.Lock())
 
 
 async def get_camera_manager(camera_id: int) -> Optional[CameraConnectionManager]:
@@ -84,46 +90,48 @@ async def connect_camera(
             video_backend=get_settings().video_backend,
         )
         
-        # Check if already connected
-        if camera_id in _camera_managers:
-            manager = _camera_managers[camera_id]
-            health = await manager.get_health()
-            return {
-                "status": "already_connected",
-                "camera_id": camera_id,
-                "state": health.state.value,
-                "connected": health.connected,
-            }
-        
-        # Create and connect manager
-        manager = CameraConnectionManager(config)
-        success = await manager.connect()
-        
-        if success:
-            _camera_managers[camera_id] = manager
-            health = await manager.get_health()
+        async with _get_camera_lock(camera_id):
+            # Check if already connected
+            if camera_id in _camera_managers:
+                manager = _camera_managers[camera_id]
+                health = await manager.get_health()
+                return {
+                    "status": "already_connected",
+                    "camera_id": camera_id,
+                    "state": health.state.value,
+                    "connected": health.connected,
+                }
             
-            return {
-                "status": "connected",
-                "camera_id": camera_id,
-                "state": health.state.value,
-                "connected": health.connected,
-            }
-        else:
-            if camera_type == CameraType.WEBCAM:
-                detail = (
-                    f"Webcam index {config.stream_url} is unavailable on the backend computer. "
-                    "Check the webcam index, Windows camera access, and whether another app is using the camera."
-                )
+            # Create and connect manager
+            manager = CameraConnectionManager(config)
+            success = await manager.connect()
+            
+            if success:
+                _camera_managers[camera_id] = manager
+                await CameraService(db).update_camera_status(camera_id, CameraStatus.ACTIVE, None)
+                health = await manager.get_health()
+                
+                return {
+                    "status": "connected",
+                    "camera_id": camera_id,
+                    "state": health.state.value,
+                    "connected": health.connected,
+                }
             else:
-                detail = (
-                    "The network camera is unavailable. "
-                    "Check the RTSP URL, camera credentials, and network connection."
+                if camera_type == CameraType.WEBCAM:
+                    detail = (
+                        f"Webcam index {config.stream_url} is unavailable on the backend computer. "
+                        "Check the webcam index, Windows camera access, and whether another app is using the camera."
+                    )
+                else:
+                    detail = (
+                        "The network camera is unavailable. "
+                        "Check the RTSP URL, camera credentials, and network connection."
+                    )
+                raise HTTPException(
+                    status_code=503,
+                    detail=detail,
                 )
-            raise HTTPException(
-                status_code=503,
-                detail=detail,
-            )
     
     except HTTPException:
         raise
@@ -133,26 +141,30 @@ async def connect_camera(
 
 
 @router.post("/{camera_id}/disconnect", dependencies=[Depends(require_administrator)])
-async def disconnect_camera(camera_id: int):
+async def disconnect_camera(camera_id: int, db: AsyncSession = Depends(get_db_session)):
     """
     Disconnect from camera and stop frame capture.
     """
     try:
-        manager = _camera_managers.get(camera_id)
-        
-        if not manager:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No active connection for camera {camera_id}"
-            )
-        
-        await manager.disconnect()
-        del _camera_managers[camera_id]
-        
-        return {
-            "status": "disconnected",
-            "camera_id": camera_id,
-        }
+        async with _get_camera_lock(camera_id):
+            manager = _camera_managers.pop(camera_id, None)
+            
+            if not manager:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No active connection for camera {camera_id}"
+                )
+            
+            await manager.disconnect()
+            try:
+                await CameraService(db).update_camera_status(camera_id, CameraStatus.INACTIVE, None)
+            except NotFoundError:
+                pass
+            
+            return {
+                "status": "disconnected",
+                "camera_id": camera_id,
+            }
     
     except HTTPException:
         raise
@@ -246,7 +258,7 @@ async def get_latest_frame_metadata(camera_id: int):
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.get("/")
+@router.get("/connected")
 async def list_connected_cameras():
     """
     List all currently connected cameras with their health status.
@@ -254,7 +266,7 @@ async def list_connected_cameras():
     try:
         connected = []
         
-        for camera_id, manager in _camera_managers.items():
+        for camera_id, manager in list(_camera_managers.items()):
             health = await manager.get_health()
             connected.append({
                 "camera_id": camera_id,
