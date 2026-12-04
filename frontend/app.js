@@ -2066,21 +2066,32 @@ async function cameras(container, version) {
   let healthVersion = 0;
 
   let browserStreamStop = null;
+  let browserStreamCameraId = null;
   const stopBrowserStream = () => {
     if (browserStreamStop) {
       browserStreamStop();
       browserStreamStop = null;
+      browserStreamCameraId = null;
     }
+  };
+  let stopPreviewPoll = () => {};
+  disposePage = () => {
+    stopPreviewPoll();
+    stopBrowserStream();
   };
 
   function preview(id) {
     const controller = new AbortController();
     let frameUrl;
     let timer;
-    disposePage = () => {
+    stopPreviewPoll = () => {
       controller.abort();
       clearTimeout(timer);
       if (frameUrl) URL.revokeObjectURL(frameUrl);
+      stopPreviewPoll = () => {};
+    };
+    disposePage = () => {
+      stopPreviewPoll();
       stopBrowserStream();
     };
     async function poll() {
@@ -2131,7 +2142,10 @@ async function cameras(container, version) {
       const pill = card.querySelector('.class-pill');
       if (pill) pill.textContent = active ? 'Selected' : 'Switch';
     }
-    disposePage();
+    stopPreviewPoll();
+    if (browserStreamCameraId && browserStreamCameraId !== id) {
+      stopBrowserStream();
+    }
     image.hidden = true;
     image.removeAttribute('src');
     status.hidden = false;
@@ -2156,7 +2170,15 @@ async function cameras(container, version) {
       connection.dataset.action = online ? 'disconnect' : 'connect';
       connection.disabled = false;
       status.textContent = online ? 'Waiting for a camera frame…' : 'Connect to view the live feed.';
-      if (online) preview(id);
+      if (online) {
+        if (activeCam?.camera_type === 'webcam' && !browserStreamStop) {
+          browserStreamStop = await startBrowserCameraStream(id, err => {
+            if (panel.isConnected) message(panel, err.message, true);
+          });
+          browserStreamCameraId = id;
+        }
+        preview(id);
+      }
     } catch (error) {
       if (version !== healthVersion || !panel.isConnected) return;
       badge.textContent = 'Unavailable';
@@ -2178,10 +2200,11 @@ async function cameras(container, version) {
           await api(`/cameras/${picker.value}/disconnect`, { method: 'POST' });
         } else {
           const activeCam = cameras.find(camera => String(camera.id) === picker.value);
-          if (activeCam?.camera_type === 'webcam') {
+          if (activeCam?.camera_type === 'webcam' && !browserStreamStop) {
             browserStreamStop = await startBrowserCameraStream(picker.value, err => {
               if (panel.isConnected) message(panel, err.message, true);
             });
+            browserStreamCameraId = picker.value;
           }
           await api(`/cameras/${picker.value}/connect`, { method: 'POST' });
         }
