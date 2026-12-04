@@ -1375,6 +1375,7 @@ async function attendance(container) {
       <section id="automatic-controls" class="panel automatic-controls" hidden>
         <div class="section-heading"><h2>Camera health</h2><span id="automatic-badge" class="badge" hidden></span></div>
         <div class="camera-visual">
+          <video id="attendance-camera-video" autoplay muted playsinline hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;"></video>
           <img id="attendance-camera-preview" alt="" hidden>
           <span class="camera-lens" aria-hidden="true"></span>
           <span id="attendance-camera-name"></span>
@@ -1486,6 +1487,7 @@ async function attendance(container) {
   const autoCamera = automatic.querySelector('#attendance-camera');
   const autoCameraName = automatic.querySelector('#attendance-camera-name');
   const autoCameraHealth = automatic.querySelector('#attendance-camera-health');
+  const autoCameraVideo = automatic.querySelector('#attendance-camera-video');
   const autoCameraPreview = automatic.querySelector('#attendance-camera-preview');
   const autoCameraVisual = automatic.querySelector('.camera-visual');
   const autoButton = automatic.querySelector('#automatic-toggle');
@@ -1540,12 +1542,31 @@ async function attendance(container) {
     previewCameraId = '';
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
+    if (autoCameraVideo) {
+      autoCameraVideo.pause();
+      autoCameraVideo.srcObject = null;
+      autoCameraVideo.hidden = true;
+    }
     autoCameraPreview.removeAttribute('src');
     autoCameraPreview.hidden = true;
     autoCameraVisual.classList.remove('has-frame');
   }
 
   function startCameraPreview(id) {
+    if (browserStreamer?.stream && cameraTypes[id] === 'webcam' && autoCameraVideo) {
+      if (previewController) previewController.abort();
+      clearTimeout(previewTimer);
+      previewController = undefined;
+      previewTimer = undefined;
+      previewCameraId = id;
+      autoCameraPreview.hidden = true;
+      if (autoCameraVideo.srcObject !== browserStreamer.stream) {
+        autoCameraVideo.srcObject = browserStreamer.stream;
+      }
+      autoCameraVideo.hidden = false;
+      autoCameraVisual.classList.add('has-frame');
+      return;
+    }
     if (previewCameraId === id && previewController && !previewController.signal.aborted) return;
     stopCameraPreview();
     previewCameraId = id;
