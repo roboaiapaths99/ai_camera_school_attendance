@@ -7,6 +7,7 @@ WORKDIR /app
 
 # Install system dependencies (including OpenCV requirements)
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
     gcc \
     libgl1 \
     libglib2.0-0 \

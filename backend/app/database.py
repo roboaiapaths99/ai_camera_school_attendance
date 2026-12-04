@@ -569,7 +569,15 @@ class Database:
     async def initialize(self) -> None:
         logger.info("Initializing MongoDB connection")
         cipher = CameraCredentialCipher.configured()
-        self.client = AsyncIOMotorClient(self.settings.database.mongo_url, serverSelectionTimeoutMS=5000)
+        mongo_url = self.settings.database.mongo_url
+        client_kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 10000}
+        if mongo_url.startswith("mongodb+srv://") or "tls=true" in mongo_url.lower() or "ssl=true" in mongo_url.lower():
+            try:
+                import certifi
+                client_kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
+        self.client = AsyncIOMotorClient(mongo_url, **client_kwargs)
         self.engine = self.client
         self.mongo = self.client[self.settings.database.name]
         transactions = False
